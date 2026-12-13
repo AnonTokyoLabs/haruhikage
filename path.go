@@ -1,0 +1,1308 @@
+package haruhikage
+
+import (
+	"encoding/binary"
+	"hash/maphash"
+	"log"
+	"math"
+	"slices"
+	"sync"
+
+	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/internal/svg"
+	"github.com/AnonTokyoLabs/haruhikage/internal/vec"
+)
+
+// Path is a 2D vector shape in DIPs for Painter.FillPath, StrokePath, and ClipPath.
+type Path struct {
+	cmds       []pathCmd
+	trim       [2]float32
+	trimmed    bool
+	cap        LineCap
+	join       LineJoin
+	miter      float32
+	dash       []float32
+	dashOffset float32
+	rule       FillRule
+}
+
+// FillRule determines how overlapping subpaths are filled or clipped.
+type FillRule uint8
+
+const (
+	NonZero FillRule = iota
+	EvenOdd
+)
+
+// LineCap determines how open subpath and dash endpoints are capped.
+type LineCap uint8
+
+const (
+	RoundCap LineCap = iota
+	ButtCap
+	SquareCap
+)
+
+// LineJoin determines how stroke corners are joined.
+type LineJoin uint8
+
+const (
+	RoundJoin LineJoin = iota
+	MiterJoin
+	BevelJoin
+)
+
+type pathCmd struct {
+	op  uint8 // 0 move, 1 line, 2 quad, 3 cubic, 4 close
+	pts [3][2]float32
+}
+
+// Reset clears the path while retaining its backing storage.
+func (p *Path) Reset() *Path {
+	p.cmds = p.cmds[:0]
+	p.trim, p.trimmed, p.rule = [2]float32{}, false, NonZero
+	p.cap, p.join, p.miter, p.dash, p.dashOffset = RoundCap, RoundJoin, 0, p.dash[:0], 0
+	return p
+}
+
+// MoveTo starts a new subpath at (x, y).
+func (p *Path) MoveTo(x, y float32) *Path {
+	p.cmds = append(p.cmds, pathCmd{op: 0, pts: [3][2]float32{{x, y}}})
+	return p
+}
+
+// LineTo appends a straight segment to (x, y).
+func (p *Path) LineTo(x, y float32) *Path {
+	p.cmds = append(p.cmds, pathCmd{op: 1, pts: [3][2]float32{{x, y}}})
+	return p
+}
+
+// QuadTo appends a quadratic Bézier curve to (x, y) via control point (cx, cy).
+func (p *Path) QuadTo(cx, cy, x, y float32) *Path {
+	p.cmds = append(p.cmds, pathCmd{op: 2, pts: [3][2]float32{{cx, cy}, {x, y}}})
+	return p
+}
+
+// CubeTo appends a cubic Bézier curve to (x, y) via (c1x, c1y) and (c2x, c2y).
+func (p *Path) CubeTo(c1x, c1y, c2x, c2y, x, y float32) *Path {
+	p.cmds = append(p.cmds, pathCmd{op: 3, pts: [3][2]float32{{c1x, c1y}, {c2x, c2y}, {x, y}}})
+	return p
+}
+
+// Close closes the current subpath.
+func (p *Path) Close() *Path {
+	p.cmds = append(p.cmds, pathCmd{op: 4})
+	return p
+}
+
+// Circle adds a circle centered at (cx, cy) with radius r.
+func (p *Path) Circle(cx, cy, r float32) *Path {
+	const k = 0.5522847498
+	p.MoveTo(cx+r, cy)
+	p.CubeTo(cx+r, cy+r*k, cx+r*k, cy+r, cx, cy+r)
+	p.CubeTo(cx-r*k, cy+r, cx-r, cy+r*k, cx-r, cy)
+	p.CubeTo(cx-r, cy-r*k, cx-r*k, cy-r, cx, cy-r)
+	p.CubeTo(cx+r*k, cy-r, cx+r, cy-r*k, cx+r, cy)
+	return p.Close()
+}
+
+// Rect adds a closed axis-aligned rectangle subpath.
+func (p *Path) Rect(r Rect) *Path {
+	return p.MoveTo(r.X, r.Y).LineTo(r.X+r.W, r.Y).LineTo(r.X+r.W, r.Y+r.H).LineTo(r.X, r.Y+r.H).Close()
+}
+
+// RoundRect adds a closed rounded rectangle subpath.
+func (p *Path) RoundRect(r Rect, radius float32) *Path {
+	rad := max(0, min(radius, min(r.W, r.H)/2))
+	if rad == 0 {
+		return p.Rect(r)
+	}
+	const k = 0.5522847498
+	kr := rad * k
+	x0, y0, x1, y1 := r.X, r.Y, r.X+r.W, r.Y+r.H
+	p.MoveTo(x0+rad, y0)
+	p.LineTo(x1-rad, y0)
+	p.CubeTo(x1-rad+kr, y0, x1, y0+rad-kr, x1, y0+rad)
+	p.LineTo(x1, y1-rad)
+	p.CubeTo(x1, y1-rad+kr, x1-rad+kr, y1, x1-rad, y1)
+	p.LineTo(x0+rad, y1)
+	p.CubeTo(x0+rad-kr, y1, x0, y1-rad+kr, x0, y1-rad)
+	p.LineTo(x0, y0+rad)
+	p.CubeTo(x0, y0+rad-kr, x0+rad-kr, y0, x0+rad, y0)
+	return p.Close()
+}
+
+// Cap sets the stroke line cap style.
+func (p *Path) Cap(c LineCap) *Path { p.cap = c; return p }
+
+// Join sets the stroke line join style.
+func (p *Path) Join(j LineJoin) *Path { p.join = j; return p }
+
+// MiterLimit sets the miter limit (default 4, minimum 1).
+func (p *Path) MiterLimit(limit float32) *Path {
+	finitePath("miter limit", float64(limit))
+	p.miter = max(limit, 1)
+	return p
+}
+
+// Dash sets a dash pattern (alternating dash and gap lengths in DIPs) with offset.
+func (p *Path) Dash(offset float32, lengths ...float32) *Path {
+	finitePath("dash", float64(offset))
+	p.dash, p.dashOffset = p.dash[:0], offset
+	var total float32
+	for _, l := range lengths {
+		finitePath("dash", float64(l))
+		if l < 0 {
+			p.dash = p.dash[:0]
+			return p
+		}
+		total += l
+	}
+	if total > 0 {
+		p.dash = append(p.dash, lengths...)
+		if len(lengths)%2 == 1 {
+			p.dash = append(p.dash, lengths...)
+		}
+	}
+	return p
+}
+
+// FillRule sets the fill/clip winding rule.
+func (p *Path) FillRule(r FillRule) *Path { p.rule = r; return p }
+
+// Clone returns an independent copy of p safe to modify (e.g. Trim/Cap/Dash)
+// without mutating a shared cached path.
+func (p *Path) Clone() *Path {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	if len(p.cmds) > 0 {
+		c.cmds = slices.Clone(p.cmds)
+	}
+	if len(p.dash) > 0 {
+		c.dash = slices.Clone(p.dash)
+	}
+	return &c
+}
+
+// Trim restricts the path to the fractional length interval [from, to] in [0, 1].
+func (p *Path) Trim(from, to float32) *Path {
+	finitePath("trim", float64(from), float64(to))
+	p.trim, p.trimmed = [2]float32{max(0, min(from, 1)), max(0, min(to, 1))}, true
+	return p
+}
+
+// Bounds returns the bounding box of the path's vertices and control points.
+func (p *Path) Bounds() Rect {
+	first := true
+	var x0, y0, x1, y1 float32
+	for _, c := range p.cmds {
+		n := [5]int{1, 1, 2, 3, 0}[c.op]
+		for _, pt := range c.pts[:n] {
+			if first {
+				x0, y0, x1, y1, first = pt[0], pt[1], pt[0], pt[1], false
+				continue
+			}
+			x0, y0, x1, y1 = min(x0, pt[0]), min(y0, pt[1]), max(x1, pt[0]), max(y1, pt[1])
+		}
+	}
+	return Rect{x0, y0, x1 - x0, y1 - y0}
+}
+
+var containsFlat = sync.Pool{New: func() any { return new(flatPath) }}
+
+// Contains reports whether (x, y) lies inside the filled path under its FillRule.
+func (p *Path) Contains(x, y float32) bool {
+	if len(p.cmds) == 0 {
+		return false
+	}
+	f := containsFlat.Get().(*flatPath)
+	defer containsFlat.Put(f)
+	const scale = 4
+	p.flatten(f, scale)
+	return f.contains(x*scale, y*scale)
+}
+
+// ParsePath parses SVG path data (the d attribute) into a Path.
+func ParsePath(d string) (*Path, error) {
+	ops, pts, err := svg.ParsePath(d)
+	p := &Path{}
+	pt := func(i int) (float32, float32) { return float32(pts[i][0]), float32(pts[i][1]) }
+	k := 0
+	for _, op := range ops {
+		switch op {
+		case svg.PathMove:
+			p.MoveTo(pt(k))
+			k++
+		case svg.PathLine:
+			p.LineTo(pt(k))
+			k++
+		case svg.PathCubic:
+			c1x, c1y := pt(k)
+			c2x, c2y := pt(k + 1)
+			x, y := pt(k + 2)
+			p.CubeTo(c1x, c1y, c2x, c2y, x, y)
+			k += 3
+		case svg.PathClose:
+			p.Close()
+		}
+	}
+	return p, err
+}
+
+// MustParsePath parses SVG path data and panics on error.
+func MustParsePath(d string) *Path {
+	p, err := ParsePath(d)
+	if err != nil {
+		panic("haruhikage: " + err.Error())
+	}
+	return p
+}
+
+// FillPath fills path with color c according to its FillRule.
+func (p *Painter) FillPath(path *Path, c Color) {
+	f := &p.pathState().flat
+	path.flatten(f, p.scale)
+	p.drawPath(f, 0, c)
+}
+
+// StrokePath strokes path with width DIPs and color c using its caps, joins, and dashes.
+func (p *Painter) StrokePath(path *Path, width float32, c Color) {
+	f := &p.pathState().flat
+	path.flatten(f, p.scale)
+	p.drawPath(f, width*p.scale, c.Alpha(f.capFade(width*p.scale)))
+}
+
+// StrokePolyline strokes a polyline of DIP points width DIPs wide with round caps and joins.
+func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
+	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+	if width <= 0 || !finite(width) || c.A == 0 {
+		return
+	}
+	f := &p.pathState().flat
+	f.reset()
+	from := 0
+	flush := func() {
+		if len(f.pts)-from > 1 {
+			f.starts = append(f.starts, from)
+			f.closed = append(f.closed, false)
+		} else {
+			f.pts = f.pts[:from]
+		}
+		from = len(f.pts)
+	}
+	for _, pt := range points {
+		pt = [2]float32{pt[0] * p.scale, pt[1] * p.scale}
+		if !finite(pt[0]) || !finite(pt[1]) {
+			flush()
+			continue
+		}
+		f.pts = append(f.pts, pt)
+	}
+	flush()
+	w := width * p.scale
+	if !finite(w) {
+		return
+	}
+	if !p.Accelerated() || (c.A != 255 || p.opacity != 1) && len(f.pts) != 2 {
+		p.drawPath(f, w, c)
+		return
+	}
+	hw := w / 2
+	op := scene.Op{
+		Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw),
+		Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity,
+	}
+	for i := range f.polys() {
+		pts := f.poly(i)
+		for j := 1; j < len(pts); j++ {
+			a, b := pts[j-1], pts[j]
+			dx, dy := b[0]-a[0], b[1]-a[1]
+			length := float32(math.Hypot(float64(dx), float64(dy)))
+			if !finite(length) {
+				continue
+			}
+			m := scene.Translation(a[0], a[1])
+			if length > 0 {
+				dx, dy = dx/length, dy/length
+				m = scene.Matrix(dx, dy, -dy, dx, a[0], a[1])
+			}
+			op.Rect.W = length + w
+			op.Transform = m
+			if p.xf.Set {
+				op.Transform = p.xf.Mul(m)
+			}
+			p.s.Ops = append(p.s.Ops, op)
+		}
+	}
+}
+
+// ClipPath restricts what fn draws to the interior of path (by its FillRule).
+func (p *Painter) ClipPath(path *Path, fn func()) {
+	saved := p.clip
+	f := &p.pathState().flat
+	path.flatten(f, p.scale)
+	p.pushPathClip(f)
+	fn()
+	p.popClip()
+	p.clip = saved
+}
+
+const pathClipMax = 8192
+
+func (p *Painter) pushPathClip(f *flatPath) {
+	if f.polys() == 0 {
+		p.clip = Rect{}
+		p.add(scene.Op{Kind: scene.OpPushClip})
+		return
+	}
+	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+	maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+	for _, pt := range f.pts {
+		minX, maxX = min(minX, pt[0]), max(maxX, pt[0])
+		minY, maxY = min(minY, pt[1]), max(maxY, pt[1])
+	}
+	gx, gy := float32(math.Floor(float64(minX))), float32(math.Floor(float64(minY)))
+	for i, pt := range f.pts {
+		f.pts[i] = [2]float32{gx + round((pt[0]-gx)*4)/4, gy + round((pt[1]-gy)*4)/4}
+	}
+	x0, y0 := float64(gx-1), float64(gy-1)
+	x1, y1 := math.Ceil(float64(maxX))+1, math.Ceil(float64(maxY))+1
+	s := float64(p.scale)
+	if v := p.clip; v != unbounded {
+		x0, y0 = max(x0, math.Floor(float64(v.X)*s)-1), max(y0, math.Floor(float64(v.Y)*s)-1)
+		x1, y1 = min(x1, math.Ceil(float64(v.X+v.W)*s)+1), min(y1, math.Ceil(float64(v.Y+v.H)*s)+1)
+	}
+	w, h := int(min(x1-x0, pathClipMax)), int(min(y1-y0, pathClipMax))
+	if w <= 0 || h <= 0 {
+		p.clip = Rect{}
+		p.add(scene.Op{Kind: scene.OpPushClip})
+		return
+	}
+	ox, oy := float32(x0), float32(y0)
+	img := p.rt.clipMask(f, ox, oy, w, h)
+	r := scene.Rect{X: ox, Y: oy, W: float32(w), H: float32(h)}
+	p.clip = p.clip.Intersect(Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}})
+}
+
+type pathClip struct {
+	img  *scene.Image
+	used uint64
+}
+
+func (rt *paintRuntime) clipMask(f *flatPath, x0, y0 float32, w, h int) *scene.Image {
+	var buf [8]byte
+	var hs maphash.Hash
+	hs.SetSeed(pathSeed)
+	binary.LittleEndian.PutUint32(buf[:4], uint32(w))
+	binary.LittleEndian.PutUint32(buf[4:], uint32(h))
+	hs.Write(buf[:])
+	for i := range f.polys() {
+		for _, pt := range f.poly(i) {
+			binary.LittleEndian.PutUint32(buf[:4], math.Float32bits(pt[0]-x0))
+			binary.LittleEndian.PutUint32(buf[4:], math.Float32bits(pt[1]-y0))
+			hs.Write(buf[:])
+		}
+		hs.WriteByte(0xff)
+	}
+	if f.evenOdd {
+		hs.WriteByte(0xfe)
+	}
+	key := hs.Sum64()
+	ps := rt.pathState()
+	if c := ps.clips[key]; c != nil {
+		c.used = rt.paints
+		return c.img
+	}
+	if ps.clips == nil {
+		ps.clips = map[uint64]*pathClip{}
+	} else if len(ps.clips) >= 64 {
+		for k, c := range ps.clips {
+			if rt.paints-c.used > 8 {
+				delete(ps.clips, k)
+			}
+		}
+	}
+	mask := make([]byte, w*h)
+	z := &ps.raster
+	z.Reset(w, h)
+	fillInto(z, f, x0, y0)
+	fillMask(z, f, mask, w)
+	rgba := make([]byte, 4*w*h)
+	for i, a := range mask {
+		rgba[4*i+3] = a
+	}
+	img := scene.NewImageRGBA(w, h, rgba)
+	ps.clips[key] = &pathClip{img: img, used: rt.paints}
+	return img
+}
+
+type flatPath struct {
+	pts        [][2]float32
+	starts     []int
+	closed     []bool
+	evenOdd    bool
+	trimmed    bool
+	kept       float32
+	keptPts    [][2]float32
+	keptStarts []int
+	keptClosed []bool
+	cap        LineCap
+	join       LineJoin
+	miter      float32
+	dash       []float32
+	period     float32
+	phase      []float32
+}
+
+func (f *flatPath) polys() int { return len(f.starts) }
+
+func (f *flatPath) poly(i int) [][2]float32 {
+	end := len(f.pts)
+	if i+1 < len(f.starts) {
+		end = f.starts[i+1]
+	}
+	return f.pts[f.starts[i]:end]
+}
+
+func (f *flatPath) reset() {
+	f.pts, f.starts, f.closed = f.pts[:0], f.starts[:0], f.closed[:0]
+	f.trimmed, f.kept, f.evenOdd = false, 0, false
+	f.cap, f.join, f.miter = RoundCap, RoundJoin, 4
+	f.dash, f.period, f.phase = f.dash[:0], 0, f.phase[:0]
+}
+
+func (f *flatPath) contains(x, y float32) bool {
+	winding := 0
+	for i := range f.polys() {
+		poly := f.poly(i)
+		for k := range poly {
+			a, b := poly[k], poly[(k+1)%len(poly)]
+			if (a[1] <= y) == (b[1] <= y) {
+				continue
+			}
+			if cx := a[0] + (y-a[1])*(b[0]-a[0])/(b[1]-a[1]); cx > x {
+				if b[1] > a[1] {
+					winding++
+				} else {
+					winding--
+				}
+			}
+		}
+	}
+	return f.inside(winding)
+}
+
+func (f *flatPath) inside(winding int) bool {
+	if f.evenOdd {
+		return winding%2 != 0
+	}
+	return winding != 0
+}
+
+func (p *Path) flatten(f *flatPath, scale float32) {
+	f.reset()
+	f.cap, f.join, f.evenOdd = p.cap, p.join, p.rule == EvenOdd
+	if p.miter != 0 {
+		f.miter = p.miter
+	}
+	for _, l := range p.dash {
+		f.dash = append(f.dash, l*scale)
+		f.period += l * scale
+	}
+	if !(f.period > 0) {
+		f.dash = f.dash[:0]
+	}
+	begin, isClosed := 0, false
+	var origin, pen [2]float32
+	flush := func() {
+		if len(f.pts)-begin > 1 {
+			f.starts = append(f.starts, begin)
+			f.closed = append(f.closed, isClosed)
+		} else {
+			f.pts = f.pts[:begin]
+		}
+		begin, isClosed = len(f.pts), false
+	}
+	for _, c := range p.cmds {
+		pts := c.pts
+		for i := range pts {
+			pts[i][0] *= scale
+			pts[i][1] *= scale
+		}
+		switch c.op {
+		case 0:
+			flush()
+			origin, pen = pts[0], pts[0]
+			f.pts = append(f.pts, pen)
+		case 1:
+			pen = pts[0]
+			f.pts = append(f.pts, pen)
+		case 2:
+			n := curveSteps(pen, pts[0], pts[1], pts[1])
+			for i := 1; i <= n; i++ {
+				t := float32(i) / float32(n)
+				u := 1 - t
+				f.pts = append(f.pts, [2]float32{
+					u*u*pen[0] + 2*u*t*pts[0][0] + t*t*pts[1][0],
+					u*u*pen[1] + 2*u*t*pts[0][1] + t*t*pts[1][1],
+				})
+			}
+			pen = pts[1]
+		case 3:
+			n := curveSteps(pen, pts[0], pts[1], pts[2])
+			for i := 1; i <= n; i++ {
+				t := float32(i) / float32(n)
+				u := 1 - t
+				a, b, cc, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
+				f.pts = append(f.pts, [2]float32{
+					a*pen[0] + b*pts[0][0] + cc*pts[1][0] + d*pts[2][0],
+					a*pen[1] + b*pts[0][1] + cc*pts[1][1] + d*pts[2][1],
+				})
+			}
+			pen = pts[2]
+		case 4:
+			if len(f.pts) > begin {
+				isClosed = true
+				flush()
+				pen = origin
+			}
+		}
+	}
+	flush()
+	offset := p.dashOffset * scale
+	if len(f.dash) > 0 {
+		for range f.polys() {
+			f.phase = append(f.phase, offset)
+		}
+	}
+	if p.trimmed {
+		f.trim(p.trim[0], p.trim[1], offset)
+	}
+}
+
+func (f *flatPath) trim(from, to, offset float32) {
+	segments := func(i int) int {
+		n := len(f.poly(i)) - 1
+		if f.closed[i] {
+			n++
+		}
+		return n
+	}
+	var total float32
+	for i := range f.polys() {
+		poly := f.poly(i)
+		for j := range segments(i) {
+			total += dist(poly[j], poly[(j+1)%len(poly)])
+		}
+	}
+	lo, hi := from*total, to*total
+	f.trimmed, f.kept = true, max(hi-lo, 0)
+	pts, starts, closed := f.keptPts[:0], f.keptStarts[:0], f.keptClosed[:0]
+	f.phase = f.phase[:0]
+	var at float32
+	for i := range f.polys() {
+		poly := f.poly(i)
+		sub := at
+		open := false
+		for j := range segments(i) {
+			a, b := poly[j], poly[(j+1)%len(poly)]
+			l := dist(a, b)
+			s, e := max(lo, at), min(hi, at+l)
+			at += l
+			if l == 0 || s >= e {
+				open = open && l == 0
+				continue
+			}
+			k0, k1 := (s-(at-l))/l, (e-(at-l))/l
+			if !open {
+				starts, closed = append(starts, len(pts)), append(closed, false)
+				pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k0, a[1] + (b[1]-a[1])*k0})
+				if len(f.dash) > 0 {
+					f.phase = append(f.phase, offset+s-sub)
+				}
+			}
+			pts = append(pts, [2]float32{a[0] + (b[0]-a[0])*k1, a[1] + (b[1]-a[1])*k1})
+			open = k1 >= 1
+		}
+	}
+	f.keptPts, f.pts = f.pts, pts
+	f.keptStarts, f.starts = f.starts, starts
+	f.keptClosed, f.closed = f.closed, closed
+}
+
+func curveSteps(a, b, c, d [2]float32) int {
+	l := dist(a, b) + dist(b, c) + dist(c, d)
+	return max(2, min(int(math.Sqrt(float64(l))*2), 64))
+}
+
+func dist(a, b [2]float32) float32 {
+	return float32(math.Hypot(float64(a[0]-b[0]), float64(a[1]-b[1])))
+}
+
+var pathSeed = maphash.MakeSeed()
+
+type pathState struct {
+	flat      flatPath
+	job       pathJob
+	raster    vec.Rasterizer
+	pix       []byte
+	stroke    strokeBufs
+	reached   []bool
+	cross     []pathCrossing
+	crowded   uint64
+	painted   uint64
+	large     []uint64
+	switching bool
+	told      bool
+	clips     map[uint64]*pathClip
+}
+
+func (ps *pathState) lost(why string) {
+	if !ps.told {
+		ps.told = true
+		log.Print("haruhikage: a path was not drawn: " + why)
+	}
+}
+
+type pathJob struct {
+	f      *flatPath
+	w, h   int
+	hw     float32
+	x0, y0 float32
+	full   bool
+	ps     *pathState
+	atlas  *scene.Atlas
+}
+
+var (
+	pathMaskMax = scene.MaxAtlasSize - 1
+	pathTile    = 511
+)
+
+const (
+	pathCrowdedPaints = 120
+	pathSpanMax       = 1 << 22
+	pathTilesMax      = 64 * 64
+)
+
+type pathCrossing struct {
+	x   float32
+	dir int
+}
+
+func (p *Painter) drawPath(f *flatPath, width float32, c Color) {
+	if f.polys() == 0 || c.A == 0 || p.opacity <= 0 {
+		return
+	}
+	hw := max(width, 0) / 2
+	ps := p.pathState()
+	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+	maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+	for _, pt := range f.pts {
+		minX, maxX = min(minX, pt[0]), max(maxX, pt[0])
+		minY, maxY = min(minY, pt[1]), max(maxY, pt[1])
+	}
+	bounds := func(reach float32) (x0, y0 float32, w, h int, ok bool) {
+		x0, y0 = float32(math.Floor(float64(minX-reach))), float32(math.Floor(float64(minY-reach)))
+		wf, hf := math.Ceil(float64(maxX+reach-x0))+1, math.Ceil(float64(maxY+reach-y0))+1
+		return x0, y0, int(wf), int(hf), wf > 0 && hf > 0 && wf <= pathSpanMax && hf <= pathSpanMax
+	}
+	x0, y0, _, _, ok := bounds(hw)
+	if !ok {
+		ps.lost("exceeds float32 pathSpanMax")
+		return
+	}
+	for i, pt := range f.pts {
+		f.pts[i] = [2]float32{x0 + round((pt[0]-x0)*4)/4, y0 + round((pt[1]-y0)*4)/4}
+	}
+	if hw > 0 && len(f.dash) > 0 {
+		snapDashPhases(f)
+	}
+	x0, y0, w, h, ok := bounds(f.reach(hw))
+	if !ok {
+		ps.lost("exceeds float32 pathSpanMax")
+		return
+	}
+	key := uint64(1)
+	if hw > 0 {
+		key = 2 + uint64(math.Float32bits(hw))<<8
+	} else if f.evenOdd {
+		key = 3
+	}
+	var buf [8]byte
+	var hs maphash.Hash
+	hs.SetSeed(pathSeed)
+	binary.LittleEndian.PutUint64(buf[:], key)
+	hs.Write(buf[:])
+	if hw > 0 {
+		hs.WriteByte(byte(f.cap))
+		hs.WriteByte(byte(f.join))
+		miter := float32(0)
+		if f.join == MiterJoin {
+			miter = f.miter
+		}
+		binary.LittleEndian.PutUint32(buf[:4], math.Float32bits(miter))
+		binary.LittleEndian.PutUint32(buf[4:], uint32(len(f.dash)))
+		hs.Write(buf[:])
+		for _, l := range f.dash {
+			binary.LittleEndian.PutUint32(buf[:4], math.Float32bits(l))
+			hs.Write(buf[:4])
+		}
+	}
+	for i := range f.polys() {
+		for _, pt := range f.poly(i) {
+			binary.LittleEndian.PutUint32(buf[:4], math.Float32bits(round((pt[0]-x0)*4)))
+			binary.LittleEndian.PutUint32(buf[4:], math.Float32bits(round((pt[1]-y0)*4)))
+			hs.Write(buf[:])
+		}
+		if hw > 0 && len(f.dash) > 0 {
+			binary.LittleEndian.PutUint32(buf[:4], math.Float32bits(f.phase[i]))
+			hs.Write(buf[:4])
+		}
+		end := byte(0xff)
+		if f.closed[i] {
+			end = 0xfe
+		}
+		hs.WriteByte(end)
+	}
+	start := int32(len(p.s.Glyphs))
+	tint := scene.Glyph{Color: sceneColor(c.Alpha(p.opacity))}
+	op := scene.Op{Kind: scene.OpGlyphs, Transform: p.xf}
+	stops := len(p.s.Stops)
+	if p.pathPaint != nil {
+		op.Rect = scene.Rect{X: minX - hw, Y: minY - hw, W: maxX - minX + 2*hw, H: maxY - minY + 2*hw}
+		op.Opacity = p.opacity
+		p.pathPaint.paintOp(p, &op)
+	}
+	sum := hs.Sum64()
+	if ps.painted != p.rt.paints {
+		ps.painted, ps.large, ps.switching = p.rt.paints, ps.large[:0], false
+	}
+	large := w > pathTile || h > pathTile
+	tiled := w > pathMaskMax || h > pathMaskMax || large && ps.crowded >= p.rt.paints
+	if !tiled {
+		if p.pathMask(sum, f, hw, x0, y0, w, h, false, tint) {
+			if large {
+				ps.large = append(ps.large, sum)
+			}
+		} else {
+			if a := p.rt.text.MaskAtlas; w < a.W && h < a.H {
+				ps.switching = ps.switching || ps.crowded < p.rt.paints
+				ps.crowded = p.rt.paints + pathCrowdedPaints
+				if ps.switching {
+					p.rt.text.Unkeep(ps.large)
+				}
+			}
+			tiled = large
+		}
+	}
+	if tiled && !p.pathTiles(sum, f, hw, x0, y0, w, h, tint) {
+		if w <= pathMaskMax && h <= pathMaskMax {
+			if p.pathMask(sum, f, hw, x0, y0, w, h, false, tint) {
+				ps.large = append(ps.large, sum)
+			}
+		} else {
+			ps.lost("exceeds pathTilesMax tiles")
+		}
+	}
+	if end := int32(len(p.s.Glyphs)); end > start {
+		op.Start, op.End = start, end
+		if p.pathPaint == nil {
+			if w := p.wide(c.Alpha(p.opacity), Color{}, Color{}); w != 0 {
+				for i := start; i < end; i++ {
+					p.s.Glyphs[i].Wide = w
+				}
+			}
+		}
+		p.s.Ops = append(p.s.Ops, op)
+	} else {
+		p.s.Stops = p.s.Stops[:stops]
+	}
+}
+
+func (p *Painter) pathMask(key uint64, f *flatPath, hw, x0, y0 float32, w, h int, full bool, tint scene.Glyph) bool {
+	ps := p.pathState()
+	j := &ps.job
+	*j = pathJob{f: f, w: w, h: h, hw: hw, x0: x0, y0: y0, full: full, ps: ps, atlas: p.rt.text.MaskAtlas}
+	gi := p.rt.text.Mask(key, j.rasterize)
+	j.f = nil
+	if !gi.OK {
+		return false
+	}
+	g := tint
+	g.X, g.Y, g.W, g.H, g.U, g.V, g.UW, g.VH = x0, y0, float32(gi.W), float32(gi.H), gi.X, gi.Y, gi.W, gi.H
+	p.s.Glyphs = append(p.s.Glyphs, g)
+	return true
+}
+
+func (p *Painter) pathTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h int, tint scene.Glyph) bool {
+	t := pathTile
+	ps := p.pathState()
+	v, s := p.clip, float64(p.scale)
+	span := func(from, to float32, origin float32, n int) (int, int) {
+		a := math.Floor((float64(from)*s - float64(origin) - 1) / float64(t))
+		b := math.Ceil((float64(to)*s - float64(origin) + 1) / float64(t))
+		return int(max(a, 0)), int(min(b, float64(n)))
+	}
+	c0, c1 := span(v.X, v.X+v.W, x0, (w+t-1)/t)
+	r0, r1 := span(v.Y, v.Y+v.H, y0, (h+t-1)/t)
+	cols, rows := c1-c0, r1-r0
+	if cols <= 0 || rows <= 0 {
+		return true
+	}
+	if cols*rows > pathTilesMax {
+		return false
+	}
+	reached := ps.reached
+	if cap(reached) < cols*rows {
+		reached = make([]bool, cols*rows)
+	}
+	reached = reached[:cols*rows]
+	clear(reached)
+	ps.reached = reached
+	segments := func(fn func(ax, ay, bx, by float32)) {
+		for i := range f.polys() {
+			poly := f.poly(i)
+			for k := 1; k < len(poly); k++ {
+				fn(poly[k-1][0]-x0, poly[k-1][1]-y0, poly[k][0]-x0, poly[k][1]-y0)
+			}
+			if hw == 0 || f.closed[i] {
+				last := poly[len(poly)-1]
+				fn(last[0]-x0, last[1]-y0, poly[0][0]-x0, poly[0][1]-y0)
+			}
+		}
+	}
+	m, size := f.reach(hw)+2, float32(t)
+	segments(func(ax, ay, bx, by float32) {
+		lo := max(int(math.Floor(float64((min(ay, by)-m)/size))), r0)
+		hi := min(int(math.Floor(float64((max(ay, by)+m)/size))), r1-1)
+		for r := lo; r <= hi; r++ {
+			xl, xh := min(ax, bx), max(ax, bx)
+			if ay != by {
+				k0 := (float32(r*t) - m - ay) / (by - ay)
+				k1 := (float32((r+1)*t) + m - ay) / (by - ay)
+				k0, k1 = max(min(k0, k1), 0), min(max(k0, k1), 1)
+				xa, xb := ax+(bx-ax)*k0, ax+(bx-ax)*k1
+				xl, xh = min(xa, xb), max(xa, xb)
+			}
+			cl := max(int(math.Floor(float64((xl-m)/size))), c0)
+			ch := min(int(math.Floor(float64((xh+m)/size))), c1-1)
+			for c := cl; c <= ch; c++ {
+				reached[(r-r0)*cols+c-c0] = true
+			}
+		}
+	})
+	for r := r0; r < r1; r++ {
+		ty, th := r*t, min(t, h-r*t)
+		cross := ps.cross[:0]
+		if hw == 0 && slices.Contains(reached[(r-r0)*cols:(r-r0+1)*cols], false) {
+			y := float32(ty) + 0.5
+			segments(func(ax, ay, bx, by float32) {
+				if (ay <= y) != (by <= y) {
+					dir := 1
+					if by < ay {
+						dir = -1
+					}
+					cross = append(cross, pathCrossing{ax + (y-ay)*(bx-ax)/(by-ay), dir})
+				}
+			})
+			ps.cross = cross
+		}
+		for c := c0; c < c1; c++ {
+			tx, tw := c*t, min(t, w-c*t)
+			if reached[(r-r0)*cols+c-c0] {
+				mask := tileKey(key, tx, ty, tw, th)
+				if p.pathMask(mask, f, hw, x0+float32(tx), y0+float32(ty), tw, th, false, tint) {
+					ps.large = append(ps.large, mask)
+				}
+				continue
+			}
+			winding, x := 0, float32(tx)+0.5
+			for _, k := range cross {
+				if k.x < x {
+					winding += k.dir
+				}
+			}
+			if f.inside(winding) {
+				mask := tileKey(0, -1, -1, tw, th)
+				if p.pathMask(mask, f, 0, x0+float32(tx), y0+float32(ty), tw, th, true, tint) {
+					ps.large = append(ps.large, mask)
+				}
+			}
+		}
+	}
+	return true
+}
+
+func tileKey(key uint64, x, y, w, h int) uint64 {
+	var buf [24]byte
+	binary.LittleEndian.PutUint64(buf[:], key)
+	binary.LittleEndian.PutUint32(buf[8:], uint32(x))
+	binary.LittleEndian.PutUint32(buf[12:], uint32(y))
+	binary.LittleEndian.PutUint32(buf[16:], uint32(w))
+	binary.LittleEndian.PutUint32(buf[20:], uint32(h))
+	return maphash.Bytes(pathSeed, buf[:])
+}
+
+func (j *pathJob) rasterize() (int, int, []byte) {
+	if a := j.atlas; a != nil && (j.w >= a.W || j.h >= a.H) {
+		return j.w, j.h, nil
+	}
+	ps := j.ps
+	n := j.w * j.h
+	if cap(ps.pix) < n {
+		ps.pix = make([]byte, n)
+	}
+	pix := ps.pix[:n]
+	if j.full {
+		for i := range pix {
+			pix[i] = 255
+		}
+		return j.w, j.h, pix
+	}
+	z := &ps.raster
+	z.Reset(j.w, j.h)
+	if j.hw > 0 {
+		strokeInto(z, &ps.stroke, j.f, j.hw, j.x0, j.y0)
+		z.Mask(pix, j.w)
+	} else {
+		fillInto(z, j.f, j.x0, j.y0)
+		fillMask(z, j.f, pix, j.w)
+	}
+	return j.w, j.h, pix
+}
+
+func fillMask(z *vec.Rasterizer, f *flatPath, dst []byte, stride int) {
+	if f.evenOdd {
+		z.MaskEvenOdd(dst, stride)
+	} else {
+		z.Mask(dst, stride)
+	}
+}
+
+func finitePath(what string, v ...float64) {
+	for _, x := range v {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			panic("haruhikage: the " + what + " of a path is not finite")
+		}
+	}
+}
+
+func (f *flatPath) capFade(width float32) float32 {
+	if !f.trimmed || f.cap == ButtCap || width <= 0 || f.kept >= width {
+		return 1
+	}
+	return f.kept / width
+}
+
+func (f *flatPath) reach(hw float32) float32 {
+	k := float32(1)
+	if f.cap == SquareCap {
+		k = math.Sqrt2
+	}
+	if f.join != MiterJoin || hw == 0 {
+		return hw * k
+	}
+	return hw * max(k, mitredReach(f))
+}
+
+func mitredReach(f *flatPath) float32 {
+	limit := 2 / (f.miter * f.miter) * (1 - 1e-3)
+	least := float32(2)
+	turn := func(d, e [2]float32) {
+		if dot := float32(d[0]*e[0]) + float32(d[1]*e[1]); 1+dot >= limit {
+			least = min(least, 1+dot)
+		}
+	}
+	for i := range f.polys() {
+		poly := f.poly(i)
+		a := poly[0]
+		var first, last [2]float32
+		segs := 0
+		to := func(b [2]float32) {
+			if b == a {
+				return
+			}
+			l := dist(a, b)
+			d := [2]float32{(b[0] - a[0]) / l, (b[1] - a[1]) / l}
+			if segs == 0 {
+				first = d
+			} else {
+				turn(last, d)
+			}
+			a, last = b, d
+			segs++
+		}
+		for _, b := range poly[1:] {
+			to(b)
+		}
+		if f.closed[i] && segs > 1 {
+			to(poly[0])
+			turn(last, first)
+		}
+	}
+	return float32(math.Sqrt(float64(2/least))) * 1.001
+}
+
+func snapDashPhases(f *flatPath) {
+	for i, ph := range f.phase {
+		ph = round(float32(math.Mod(float64(ph), float64(f.period)))*4) / 4
+		if ph < 0 {
+			ph += f.period
+		}
+		if ph == 0 {
+			ph = 0
+		}
+		f.phase[i] = ph
+	}
+}
+
+func (f *flatPath) dashAt(at float32) (k int, left float32) {
+	o := float32(math.Mod(float64(at), float64(f.period)))
+	if o < 0 {
+		o += f.period
+	}
+	for range f.dash {
+		if o < f.dash[k] || o == 0 && f.dash[k] == 0 {
+			break
+		}
+		o -= f.dash[k]
+		k = (k + 1) % len(f.dash)
+	}
+	return k, max(f.dash[k]-o, 0)
+}
+
+func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
+	for i := range f.polys() {
+		poly := f.poly(i)
+		z.MoveTo(poly[0][0]-x0, poly[0][1]-y0)
+		for _, pt := range poly[1:] {
+			z.LineTo(pt[0]-x0, pt[1]-y0)
+		}
+		z.ClosePath()
+	}
+}
+
+type strokeBufs struct {
+	line, dash, head [][2]float32
+	cuts             int
+}
+
+const strokeCutsMax = 1 << 16
+
+func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float32) {
+	b.cuts = 0
+	for i := range f.polys() {
+		pts := b.line[:0]
+		for _, pt := range f.poly(i) {
+			pts = appendPoint(pts, [2]float32{pt[0] - x0, pt[1] - y0})
+		}
+		closed := f.closed[i]
+		if closed && len(pts) > 2 && pts[0] == pts[len(pts)-1] {
+			pts = pts[:len(pts)-1]
+		}
+		if len(f.dash) == 0 || b.cuts >= strokeCutsMax {
+			b.line = strokeLine(z, pts, closed, f, hw, [2]float32{1, 0})
+			continue
+		}
+		b.line = pts
+		strokeDashes(z, b, pts, closed, f, hw, f.phase[i])
+	}
+}
+
+func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed bool, f *flatPath, hw, phase float32) {
+	k, left := f.dashAt(phase)
+	on := k%2 == 0
+	n := len(pts)
+	segs := n - 1
+	if closed && n > 1 {
+		segs = n
+	}
+	first, waiting := true, false
+	dash := b.dash[:0]
+	if on {
+		dash = append(dash, pts[0])
+	}
+	dir := [2]float32{1, 0}
+	for s := range segs {
+		a, c := pts[s], pts[(s+1)%n]
+		l := dist(a, c)
+		dir = [2]float32{(c[0] - a[0]) / l, (c[1] - a[1]) / l}
+		pos := float32(0)
+		for l-pos > left {
+			pos += left
+			t := pos / l
+			pt := [2]float32{a[0] + (c[0]-a[0])*t, a[1] + (c[1]-a[1])*t}
+			if on {
+				dash = appendApart(dash, pt)
+				if first && closed && len(dash) > 0 && dash[0] == pts[0] {
+					b.head, dash = dash, b.head[:0]
+					waiting = true
+				} else {
+					dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+				}
+			} else {
+				dash = append(dash, pt)
+			}
+			first = false
+			if b.cuts++; b.cuts >= strokeCutsMax {
+				dash = append(dash[:0], pt)
+				for j := s + 1; j <= segs; j++ {
+					dash = appendApart(dash, pts[j%n])
+				}
+				dash = strokeLine(z, dash, false, f, hw, dir)[:0]
+				if waiting {
+					b.head = strokeLine(z, b.head, false, f, hw, dir)
+				}
+				b.dash = dash
+				return
+			}
+			on, k = !on, (k+1)%len(f.dash)
+			left = f.dash[k]
+		}
+		left -= l - pos
+		if on {
+			dash = appendApart(dash, c)
+		}
+	}
+	switch {
+	case on && first && closed:
+		b.line = strokeLine(z, pts, true, f, hw, dir)
+	case on && waiting:
+		dash = strokeLine(z, append(dash, b.head[1:]...), false, f, hw, dir)
+	default:
+		if on {
+			dash = strokeLine(z, dash, false, f, hw, dir)
+		}
+		if waiting {
+			b.head = strokeLine(z, b.head, false, f, hw, dir)
+		}
+	}
+	b.dash = dash[:0]
+}
+
+func appendApart(dash [][2]float32, pt [2]float32) [][2]float32 {
+	if n := len(dash); n > 0 && dist(dash[n-1], pt) < 1.0/64 {
+		return dash
+	}
+	return append(dash, pt)
+}
+
+func appendPoint(pts [][2]float32, pt [2]float32) [][2]float32 {
+	if n := len(pts); n > 0 && pts[n-1] == pt {
+		return pts
+	}
+	return append(pts, pt)
+}
+
+func strokeLine(z *vec.Rasterizer, pts [][2]float32, closed bool, f *flatPath, hw float32, dir [2]float32) [][2]float32 {
+	n := len(pts)
+	switch {
+	case n == 0:
+	case n == 1:
+		c := pts[0]
+		switch f.cap {
+		case RoundCap:
+			disc(z, c[0], c[1], hw)
+		case SquareCap:
+			ux, uy, nx, ny := dir[0]*hw, dir[1]*hw, -dir[1]*hw, dir[0]*hw
+			z.MoveTo(c[0]-ux+nx, c[1]-uy+ny)
+			z.LineTo(c[0]+ux+nx, c[1]+uy+ny)
+			z.LineTo(c[0]+ux-nx, c[1]+uy-ny)
+			z.LineTo(c[0]-ux-nx, c[1]-uy-ny)
+			z.ClosePath()
+		}
+	case closed && n > 2:
+		offsetLoop(z, pts, hw, f, -1)
+		for k := range n / 2 {
+			pts[k], pts[n-1-k] = pts[n-1-k], pts[k]
+		}
+		offsetLoop(z, pts, hw, f, -1)
+	default:
+		end := n - 1
+		if closed {
+			end = -1
+		}
+		for k := n - 2; k > 0; k-- {
+			pts = append(pts, pts[k])
+		}
+		offsetLoop(z, pts, hw, f, end)
+	}
+	return pts
+}
+
+func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, end int) {
+	n := len(pts)
+	normal := func(k int) (float32, float32, float32, float32) {
+		a, b := pts[k], pts[(k+1)%n]
+		dx, dy := b[0]-a[0], b[1]-a[1]
+		l := float32(math.Hypot(float64(dx), float64(dy)))
+		dx, dy = dx/l, dy/l
+		return dx, dy, -dy * hw, dx * hw
+	}
+	dx, dy, nx, ny := normal(0)
+	z.MoveTo(pts[0][0]+nx, pts[0][1]+ny)
+	for k := range n {
+		c := (k + 1) % n
+		b := pts[c]
+		z.LineTo(b[0]+nx, b[1]+ny)
+		ex, ey, mx, my := normal(c)
+		cross, dot := float32(dx*ey)-float32(dy*ex), float32(dx*ex)+float32(dy*ey)
+		switch {
+		case end >= 0 && (c == 0 || c == end):
+			switch f.cap {
+			case RoundCap:
+				arc(z, b, hw, nx, ny, -math.Pi)
+			case SquareCap:
+				z.LineTo(b[0]+nx+dx*hw, b[1]+ny+dy*hw)
+				z.LineTo(b[0]+mx+dx*hw, b[1]+my+dy*hw)
+				z.LineTo(b[0]+mx, b[1]+my)
+			default:
+				z.LineTo(b[0]+mx, b[1]+my)
+			}
+		case cross > 0:
+			z.LineTo(b[0], b[1])
+			z.LineTo(b[0]+mx, b[1]+my)
+		case cross < 0 || dot < 0:
+			switch {
+			case f.join == RoundJoin:
+				turn := math.Atan2(float64(cross), float64(dot))
+				if cross == 0 {
+					turn = -math.Pi
+				}
+				arc(z, b, hw, nx, ny, turn)
+			case f.join == MiterJoin && 1+dot >= 2/(f.miter*f.miter):
+				q := 1 / (1 + dot)
+				z.LineTo(b[0]+(nx+mx)*q, b[1]+(ny+my)*q)
+				z.LineTo(b[0]+mx, b[1]+my)
+			default:
+				z.LineTo(b[0]+mx, b[1]+my)
+			}
+		}
+		dx, dy, nx, ny = ex, ey, mx, my
+	}
+	z.ClosePath()
+}
+
+func arc(z *vec.Rasterizer, c [2]float32, r, x, y float32, turn float64) {
+	from := math.Atan2(float64(y), float64(x))
+	steps := int(math.Ceil(math.Abs(turn) / (2 * math.Acos(max(1-0.02/float64(r), -1)))))
+	for s := 1; s <= steps; s++ {
+		a := from + turn*float64(s)/float64(steps)
+		sin, cos := math.Sincos(a)
+		z.LineTo(c[0]+r*float32(cos), c[1]+r*float32(sin))
+	}
+}
+
+func disc(z *vec.Rasterizer, cx, cy, r float32) {
+	const k = 0.5522847498
+	z.MoveTo(cx+r, cy)
+	z.CubeTo(cx+r, cy-r*k, cx+r*k, cy-r, cx, cy-r)
+	z.CubeTo(cx-r*k, cy-r, cx-r, cy-r*k, cx-r, cy)
+	z.CubeTo(cx-r, cy+r*k, cx-r*k, cy+r, cx, cy+r)
+	z.CubeTo(cx+r*k, cy+r, cx+r, cy+r*k, cx+r, cy)
+	z.ClosePath()
+}

@@ -1,0 +1,46 @@
+# Go build and test artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+*.prof
+*.pprof
+*.trace
+go.work
+go.work.sum
+
+# Rendered media and temporary outputs (excluding testdata)
+/*.mp4
+/*.mov
+/*.webm
+/*.mkv
+/*.avi
+/*.gif
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.wav
+/*.mp3
+/*.aac
+/*.flac
+/*.ogg
+/*.m4a
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*.log
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.sublime-*
