@@ -1761,6 +1761,10 @@ func (e *dwrite) unhintedGlyph(f *Font, id uint32, scale, dx float32, _ Shade, s
 	return e.hinted(f, id, scale, dx, subpixel, false)
 }
 
+// maxSupersampleEm is the largest em size rasterized at 2x to avoid DirectWrite
+// integer-PPEM rounding artifacts on small text.
+const maxSupersampleEm = 32
+
 // hinted is glyph, grid fitted as DirectWrite recommends if hint, else
 // not at all (with IDWriteFactory2, from Windows 8.1).
 func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
@@ -1781,7 +1785,10 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 	if !hint && mode != renderingModeAliased {
 		gridFit = gridFitModeDisabled
 		em := float64(run.fontEmSize)
-		if ppem := math.Round(2 * em); ppem >= 1 && f.usesIntegerPPEM() {
+		// Only supersample small text (em < 32) where integer PPEM rounding is
+		// visible; large display glyphs pay 4x rasterization and downsample cost
+		// for sub-1.6% size error.
+		if ppem := math.Round(2 * em); ppem >= 1 && em < maxSupersampleEm && f.usesIntegerPPEM() {
 			ratio = em / ppem
 			run.fontEmSize = float32(ppem)
 			dx /= float32(ratio)
@@ -1808,6 +1815,36 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
 }
 
+type covSpan struct {
+	start int
+	end   int
+	wOff  int
+}
+
+func buildCovSpans(dstOrigin, dstLen, srcOrigin, srcLen int, ratio float64, spansBuf []covSpan, wBuf []float64) ([]covSpan, []float64) {
+	inv := 1 / ratio
+	spans := spansBuf[:0]
+	weights := wBuf[:0]
+	if cap(spans) < dstLen {
+		spans = make([]covSpan, 0, dstLen)
+	}
+	if need := dstLen * (int(math.Ceil(inv)) + 1); cap(weights) < need {
+		weights = make([]float64, 0, need)
+	}
+	for d := range dstLen {
+		p0 := float64(dstOrigin+d)*inv - float64(srcOrigin)
+		p1 := float64(dstOrigin+d+1)*inv - float64(srcOrigin)
+		s0 := max(0, int(math.Floor(p0)))
+		s1 := min(srcLen, int(math.Ceil(p1)))
+		wOff := len(weights)
+		for s := s0; s < s1; s++ {
+			weights = append(weights, min(p1, float64(s+1))-max(p0, float64(s)))
+		}
+		spans = append(spans, covSpan{start: s0, end: s1, wOff: wOff})
+	}
+	return spans, weights
+}
+
 // scaleCoverage resizes a mask around the glyph origin, counting the
 // fraction of each destination pixel covered by each source pixel.
 func (b bitmap) scaleCoverage(ratio float64) bitmap {
@@ -1824,28 +1861,34 @@ func (b bitmap) scaleCoverage(ratio float64) bitmap {
 		channels = 4
 	}
 	pix := make([]byte, w*h*channels)
+	var rowSpansStack, colSpansStack [64]covSpan
+	var rowWStack, colWStack [256]float64
+	ySpans, yW := buildCovSpans(top, h, b.top, b.h, ratio, rowSpansStack[:], rowWStack[:])
+	xSpans, xW := buildCovSpans(left, w, b.left, b.w, ratio, colSpansStack[:], colWStack[:])
+	r2 := ratio * ratio
 	xmin, ymin, xmax, ymax := w, h, 0, 0
 	for y := range h {
-		y0 := float64(top+y)/ratio - float64(b.top)
-		y1 := float64(top+y+1)/ratio - float64(b.top)
+		ys := ySpans[y]
+		rowW := yW[ys.wOff:]
 		for x := range w {
-			x0 := float64(left+x)/ratio - float64(b.left)
-			x1 := float64(left+x+1)/ratio - float64(b.left)
+			xs := xSpans[x]
+			colW := xW[xs.wOff:]
 			var sum [4]float64
-			for sy := max(0, int(math.Floor(y0))); sy < min(b.h, int(math.Ceil(y1))); sy++ {
-				wy := min(y1, float64(sy+1)) - max(y0, float64(sy))
-				for sx := max(0, int(math.Floor(x0))); sx < min(b.w, int(math.Ceil(x1))); sx++ {
-					wx := min(x1, float64(sx+1)) - max(x0, float64(sx))
-					i := (sy*b.w + sx) * channels
+			for sy := ys.start; sy < ys.end; sy++ {
+				wy := rowW[sy-ys.start]
+				rowOff := sy * b.w
+				for sx := xs.start; sx < xs.end; sx++ {
+					weight := wy * colW[sx-xs.start]
+					i := (rowOff + sx) * channels
 					for c := range channels {
-						sum[c] += float64(b.pix[i+c]) * wx * wy
+						sum[c] += float64(b.pix[i+c]) * weight
 					}
 				}
 			}
 			i := (y*w + x) * channels
 			ink := byte(0)
 			for c := range channels {
-				a := byte(min(255, sum[c]*ratio*ratio+0.5))
+				a := byte(min(255, sum[c]*r2+0.5))
 				pix[i+c] = a
 				ink |= a
 			}
@@ -1855,6 +1898,10 @@ func (b bitmap) scaleCoverage(ratio float64) bitmap {
 			}
 		}
 	}
+	return trimCoverageInk(pix, left, top, w, h, xmin, ymin, xmax, ymax, channels, b.subpixel)
+}
+
+func trimCoverageInk(pix []byte, left, top, w, h, xmin, ymin, xmax, ymax, channels int, subpixel bool) bitmap {
 	if xmin >= xmax {
 		return bitmap{}
 	}
@@ -1866,7 +1913,7 @@ func (b bitmap) scaleCoverage(ratio float64) bitmap {
 		copy(pix[(y-ymin)*row:], pix[i:i+row])
 	}
 	return bitmap{left: left + xmin, top: top + ymin, w: xmax - xmin, h: ymax - ymin,
-		pix: pix[:(ymax-ymin)*row], subpixel: b.subpixel}
+		pix: pix[:(ymax-ymin)*row], subpixel: subpixel}
 }
 
 // join: Direct2D draws the glyphs of a run from its glyph cache, each in
