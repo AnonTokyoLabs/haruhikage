@@ -8,7 +8,7 @@ import _ "embed"
 
 // shaderSum is the SHA-256 of the shader.hlsl and the classes.hlsl
 // the shaders were compiled from.
-const shaderSum = "aa0e73e91627b339ac5ea9f8dd765cb3890d6ebb203390220e1d79e26ec2971c"
+const shaderSum = "af270f0fa416cb0d5fec9d032590f3644e527b0cdaeba7a5a823cbe2aef423db"
 
 //go:embed shaders/vs.dxbc
 var vertexShader []byte

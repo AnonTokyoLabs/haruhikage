@@ -3,12 +3,13 @@ package haruhikage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"  // DecodeBitmap
 	_ "image/jpeg" // DecodeBitmap
-	_ "image/png"  // DecodeBitmap
+	"image/png"    // DecodeBitmap
 	"math"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,7 @@ type Bitmap struct {
 	videoPix  []byte
 	chroma    []byte
 	remake    func() (*scene.Image, error)
+	kept      bool
 	source    func() image.Image
 }
 
@@ -190,6 +192,10 @@ func (b *Bitmap) ReleasePixels() {
 		b.remake = func() (*scene.Image, error) { return scene.NewImage(img), nil }
 		b.source = nil
 	}
+	b.release()
+}
+
+func (b *Bitmap) release() {
 	b.released = true
 	b.img.Restore = func() []byte {
 		s, err := b.remake()
@@ -206,6 +212,47 @@ func (b *Bitmap) ReleasePixels() {
 	}
 }
 
+// ReleasePixelsWith drops the CPU pixels of the bitmap as ReleasePixels does,
+// and calls restore to reconstruct them on demand when a renderer needs them.
+// An image larger than the bitmap is shrunk to its size; errors, nil, smaller
+// or mismatched-aspect images yield no pixels for that draw.
+func (b *Bitmap) ReleasePixelsWith(restore func() (image.Image, error)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.img.Scene != nil || b.img.Surface != nil || b.kept || restore == nil {
+		return
+	}
+	w, h := b.w, b.h
+	b.remake = func() (*scene.Image, error) {
+		img, err := restore()
+		if err != nil {
+			return nil, err
+		}
+		if img == nil {
+			return nil, errNoRestore
+		}
+		return fitRestored(scene.NewImage(img), w, h)
+	}
+	b.source = nil
+	b.release()
+}
+
+var errNoRestore = errors.New("haruhikage: ReleasePixelsWith's restore returned no image")
+
+func fitRestored(s *scene.Image, w, h int) (*scene.Image, error) {
+	if s.W == w && s.H == h {
+		return s, nil
+	}
+	diff := s.W*h - s.H*w
+	if diff < 0 {
+		diff = -diff
+	}
+	if s.W < w || s.H < h || diff > max(s.W, s.H) {
+		return nil, fmt.Errorf("haruhikage: ReleasePixelsWith's restore made a %d×%d image for a %d×%d bitmap", s.W, s.H, w, h)
+	}
+	return shrinkTo(s, w, h), nil
+}
+
 func (b *Bitmap) levelPix(i int) func() []byte {
 	return func() []byte {
 		s, err := b.remake()
@@ -220,7 +267,7 @@ func (b *Bitmap) levelPix(i int) func() []byte {
 }
 
 func (b *Bitmap) keepPixels() {
-	b.remake, b.source = nil, nil
+	b.remake, b.source, b.kept = nil, nil, true
 	if b.released {
 		b.released = false
 		b.img.Restore, b.img.Dropped = nil, nil
@@ -573,6 +620,9 @@ func weakOf[T any, P interface {
 }
 
 func decodeImage(data []byte) (*scene.Image, error) {
+	if pngTooShort(data) {
+		return nil, png.FormatError("not enough pixel data")
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -582,6 +632,32 @@ func decodeImage(data []byte) (*scene.Image, error) {
 		s = orient(s, o)
 	}
 	return s, nil
+}
+
+const maxDeflateRatio = 1032
+
+func pngTooShort(data []byte) bool {
+	if len(data) < 29 ||
+		string(data[:8]) != "\x89PNG\r\n\x1a\n" ||
+		binary.BigEndian.Uint32(data[8:12]) != 13 ||
+		string(data[12:16]) != "IHDR" {
+		return false
+	}
+	w := uint64(binary.BigEndian.Uint32(data[16:20]))
+	h := uint64(binary.BigEndian.Uint32(data[20:24]))
+	depth := uint64(max(data[24], 1))
+	channels := uint64(1)
+	switch data[25] {
+	case 2:
+		channels = 3
+	case 4:
+		channels = 2
+	case 6:
+		channels = 4
+	}
+	bits := channels * depth
+	most := (uint64(len(data))*maxDeflateRatio + 64) * 8
+	return w*h > most/bits
 }
 
 func shrinkImage(s *scene.Image, maxSide int) *scene.Image {
@@ -594,6 +670,10 @@ func shrinkImage(s *scene.Image, maxSide int) *scene.Image {
 	} else {
 		w = max(s.W*maxSide/s.H, 1)
 	}
+	return shrinkTo(s, w, h)
+}
+
+func shrinkTo(s *scene.Image, w, h int) *scene.Image {
 	out := make([]byte, 4*w*h)
 	for y := range h {
 		y0, y1 := y*s.H/h, max((y+1)*s.H/h, y*s.H/h+1)

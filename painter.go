@@ -21,11 +21,12 @@ type pictureKey struct {
 	doc           *svg.Doc
 	w, h          int
 	dark, stretch bool
+	current       color.NRGBA
 }
 
 type picture struct {
-	img     *scene.Image
-	current color.NRGBA
+	img  *scene.Image
+	used uint64
 }
 
 type layerSlot struct {
@@ -39,6 +40,7 @@ type paintRuntime struct {
 	text        *text.System
 	paths       *pathState
 	pictures    map[pictureKey]*picture
+	picturesMax int
 	layers      []*layerSlot
 	layerIdx    int
 	paints      uint64
@@ -76,22 +78,31 @@ func (rt *paintRuntime) picture(s *SVG, k pictureKey, current color.NRGBA) *scen
 	if rt.pictures == nil {
 		rt.pictures = map[pictureKey]*picture{}
 	}
-	pic, ok := rt.pictures[k]
-	if ok && pic.current == current {
+	k.current = current
+	if pic, ok := rt.pictures[k]; ok {
+		pic.used = rt.paints
 		return pic.img
 	}
-	if !ok {
-		pic = &picture{img: scene.NewImageRGBA(k.w, k.h, make([]byte, k.w*k.h*4))}
-		rt.pictures[k] = pic
-	} else {
-		clear(pic.img.Pix)
-	}
-	pic.current = current
+	rt.sweepPictures(rt.paints)
+	pic := &picture{img: scene.NewImageRGBA(k.w, k.h, make([]byte, k.w*k.h*4)), used: rt.paints}
+	rt.pictures[k] = pic
 	o := s.options(current, k.dark, rt.text)
 	o.Stretch = k.stretch
 	k.doc.Draw(&image.RGBA{Pix: pic.img.Pix, Stride: k.w * 4, Rect: image.Rect(0, 0, k.w, k.h)}, o)
 	pic.img.Changed()
 	return pic.img
+}
+
+func (rt *paintRuntime) sweepPictures(now uint64) {
+	if len(rt.pictures) < rt.picturesMax {
+		return
+	}
+	for k, pic := range rt.pictures {
+		if pic.used+2 < now {
+			delete(rt.pictures, k)
+		}
+	}
+	rt.picturesMax = max(2*len(rt.pictures), 32)
 }
 
 // buildScene builds one frame into dst by invoking draw(p) with automatic

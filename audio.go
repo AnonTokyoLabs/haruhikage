@@ -37,6 +37,9 @@ func OpenSound(path string) (*Sound, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c, ok := d.(io.Closer); ok {
+		defer c.Close()
+	}
 	return NewSound(d)
 }
 
@@ -45,6 +48,9 @@ func DecodeSound(data []byte) (*Sound, error) {
 	d, _, err := audio.NewDecoder(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
+	}
+	if c, ok := d.(io.Closer); ok {
+		defer c.Close()
 	}
 	return NewSound(d)
 }
@@ -236,7 +242,15 @@ func soundtrack(ctx context.Context, comp Composition, from, to int) ([]int16, e
 			comp.AudioTrack(f)
 		}
 
-		heard = heard || len(col.plays) > 0
+		if !heard {
+			if len(col.plays) == 0 {
+				continue
+			}
+			heard = true
+			total := 2 * int(mix.sampleAt(to)-mix.sampleAt(from))
+			lead := 2 * int(mix.sampleAt(i)-mix.sampleAt(from))
+			track = make([]int16, lead, total)
+		}
 		for _, x := range mix.frame(i, col.plays) {
 			track = append(track, int16(math.Round(float64(x)*32767)))
 		}
@@ -277,7 +291,12 @@ func (m *mixer) sampleAt(i int) int64 { return int64(i) * sampleRate * m.den / m
 
 func (m *mixer) frame(i int, plays []play) []float32 {
 	n := int(m.sampleAt(i+1) - m.sampleAt(i))
-	m.out = append(m.out[:0], make([]float32, 2*n)...)
+	if cap(m.out) < 2*n {
+		m.out = make([]float32, 2*n)
+	} else {
+		m.out = m.out[:2*n]
+		clear(m.out)
+	}
 	out := m.out
 	clear(m.next)
 	for _, p := range plays {

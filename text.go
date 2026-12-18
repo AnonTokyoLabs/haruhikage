@@ -420,7 +420,7 @@ func (p *Painter) Decorate(l *TextLayout, x, y float32, from, to int, c Color, u
 
 // TextShadow paints a blurred drop shadow under the glyphs of l at (x, y).
 func (p *Painter) TextShadow(l *TextLayout, x, y, dx, dy, blur float32, textColor, shadowColor Color) {
-	if l == nil || l.l == nil || shadowColor.A == 0 || textColor.A == 0 {
+	if l == nil || l.l == nil || shadowColor.A == 0 {
 		return
 	}
 	sys := p.rt.text
