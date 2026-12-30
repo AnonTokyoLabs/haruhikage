@@ -35,6 +35,11 @@ const (
 	FFmpeg
 )
 
+// HardwareEncoderEngines returns the number of physical hardware video encoder
+// engines detected on the active GPU (for example 2 on dual-NVENC GPUs, 1 on
+// single-NVENC GPUs, or 0 when unavailable).
+func HardwareEncoderEngines() int { return encode.HardwareEncoderEngines() }
+
 // Video renders comp into an MP4 (.mp4, .m4v), QuickTime (.mov), or WebM (.webm)
 // file at path, muxing any soundtrack from Composition.Audio / AudioTrack.
 func Video(ctx context.Context, comp Composition, path string, o Options) error {

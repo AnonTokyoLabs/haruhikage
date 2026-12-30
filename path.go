@@ -319,90 +319,131 @@ func (p *Painter) StrokePath(path *Path, width float32, c Color) {
 	p.drawPath(f, w, col)
 }
 
+func finite32(v float32) bool {
+	return math.Float32bits(v)&0x7f800000 != 0x7f800000
+}
+
 func (p *Painter) strokeFlatCapsules(f *flatPath, w float32, c Color) {
-	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
 	hw := w * 0.5
 	op := scene.Op{
 		Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw),
 		Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity,
 	}
-	emitSeg := func(a, b [2]float32) {
-		dx, dy := b[0]-a[0], b[1]-a[1]
-		sq := float64(dx)*float64(dx) + float64(dy)*float64(dy)
-		var length float32
-		if math.IsInf(sq, 0) {
-			length = float32(math.Hypot(float64(dx), float64(dy)))
-		} else {
-			length = float32(math.Sqrt(sq))
-		}
-		if !finite(length) {
-			return
-		}
-		m := scene.Translation(a[0], a[1])
-		if length > 0 {
-			inv := 1 / length
-			ux, uy := dx*inv, dy*inv
-			m = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
-		}
-		op.Rect.W = length + w
-		op.Transform = m
-		if p.xf.Set {
-			op.Transform = p.xf.Mul(m)
-		}
-		p.s.Ops = append(p.s.Ops, op)
-	}
+	segs := 0
 	for i := range f.polys() {
 		pts := f.poly(i)
-		for j := 1; j < len(pts); j++ {
-			emitSeg(pts[j-1], pts[j])
-		}
-		if f.closed[i] && len(pts) > 2 && pts[len(pts)-1] != pts[0] {
-			emitSeg(pts[len(pts)-1], pts[0])
+		if n := len(pts); n > 1 {
+			segs += n - 1
+			if f.closed[i] && n > 2 && pts[n-1] != pts[0] {
+				segs++
+			}
 		}
 	}
+	ops := slices.Grow(p.s.Ops, segs)
+	xf := p.xf
+	xfAffine := xf.Set && xf.G == 0 && xf.H == 0
+	xfPersp := xf.Set && !xfAffine
+	for i := range f.polys() {
+		pts := f.poly(i)
+		n := len(pts)
+		if n < 2 {
+			continue
+		}
+		a := pts[0]
+		for j := 1; j <= n; j++ {
+			var b [2]float32
+			if j < n {
+				b = pts[j]
+			} else if f.closed[i] && n > 2 && a != pts[0] {
+				b = pts[0]
+			} else {
+				break
+			}
+			dx, dy := b[0]-a[0], b[1]-a[1]
+			length := float32(math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy)))
+			if finite32(length) {
+				ux, uy := float32(1), float32(0)
+				if length > 0 {
+					inv := 1 / length
+					ux, uy = dx*inv, dy*inv
+				}
+				op.Rect.W = length + w
+				switch {
+				case xfAffine:
+					op.Transform = scene.Matrix(
+						xf.A*ux+xf.C*uy, xf.B*ux+xf.D*uy,
+						xf.A*(-uy)+xf.C*ux, xf.B*(-uy)+xf.D*ux,
+						xf.A*a[0]+xf.C*a[1]+xf.X, xf.B*a[0]+xf.D*a[1]+xf.Y,
+					)
+				case xfPersp:
+					op.Transform = xf.Mul(scene.Matrix(ux, uy, -uy, ux, a[0], a[1]))
+				default:
+					op.Transform = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
+				}
+				ops = append(ops, op)
+			}
+			a = b
+		}
+	}
+	p.s.Ops = ops
 }
 
 // StrokePolyline strokes a polyline of DIP points width DIPs wide with round caps and joins.
 func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
-	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
-	if width <= 0 || !finite(width) || c.A == 0 || len(points) < 2 {
+	if width <= 0 || !finite32(width) || c.A == 0 || len(points) < 2 {
 		return
 	}
-	w := width * p.scale
-	if !finite(w) {
+	scale := p.scale
+	w := width * scale
+	if !finite32(w) {
 		return
 	}
-	if len(points) == 2 && p.Accelerated() {
-		a := [2]float32{points[0][0] * p.scale, points[0][1] * p.scale}
-		b := [2]float32{points[1][0] * p.scale, points[1][1] * p.scale}
-		if !finite(a[0]) || !finite(a[1]) || !finite(b[0]) || !finite(b[1]) {
-			return
-		}
-		dx, dy := b[0]-a[0], b[1]-a[1]
-		sq := float64(dx)*float64(dx) + float64(dy)*float64(dy)
-		var length float32
-		if math.IsInf(sq, 0) {
-			length = float32(math.Hypot(float64(dx), float64(dy)))
-		} else {
-			length = float32(math.Sqrt(sq))
-		}
-		if !finite(length) {
-			return
-		}
-		m := scene.Translation(a[0], a[1])
-		if length > 0 {
-			inv := 1 / length
-			ux, uy := dx*inv, dy*inv
-			m = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
-		}
-		if p.xf.Set {
-			m = p.xf.Mul(m)
-		}
+	if p.Accelerated() && ((c.A == 255 && p.opacity == 1) || len(points) == 2) {
 		hw := w * 0.5
-		p.s.Ops = append(p.s.Ops, scene.Op{
-			Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, W: length + w, H: w}, Radii: scene.Uniform(hw),
-			Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity, Transform: m,
-		})
+		op := scene.Op{
+			Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw),
+			Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity,
+		}
+		ops := slices.Grow(p.s.Ops, len(points)-1)
+		xf := p.xf
+		xfAffine := xf.Set && xf.G == 0 && xf.H == 0
+		xfPersp := xf.Set && !xfAffine
+		var a [2]float32
+		hasPrev := false
+		for _, q := range points {
+			b := [2]float32{q[0] * scale, q[1] * scale}
+			if !finite32(b[0]) || !finite32(b[1]) {
+				hasPrev = false
+				continue
+			}
+			if hasPrev {
+				dx, dy := b[0]-a[0], b[1]-a[1]
+				length := float32(math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy)))
+				if finite32(length) {
+					ux, uy := float32(1), float32(0)
+					if length > 0 {
+						inv := 1 / length
+						ux, uy = dx*inv, dy*inv
+					}
+					op.Rect.W = length + w
+					switch {
+					case xfAffine:
+						op.Transform = scene.Matrix(
+							xf.A*ux+xf.C*uy, xf.B*ux+xf.D*uy,
+							xf.A*(-uy)+xf.C*ux, xf.B*(-uy)+xf.D*ux,
+							xf.A*a[0]+xf.C*a[1]+xf.X, xf.B*a[0]+xf.D*a[1]+xf.Y,
+						)
+					case xfPersp:
+						op.Transform = xf.Mul(scene.Matrix(ux, uy, -uy, ux, a[0], a[1]))
+					default:
+						op.Transform = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
+					}
+					ops = append(ops, op)
+				}
+			}
+			a, hasPrev = b, true
+		}
+		p.s.Ops = ops
 		return
 	}
 	f := &p.pathState().flat
@@ -418,8 +459,8 @@ func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
 		from = len(f.pts)
 	}
 	for _, pt := range points {
-		pt = [2]float32{pt[0] * p.scale, pt[1] * p.scale}
-		if !finite(pt[0]) || !finite(pt[1]) {
+		pt = [2]float32{pt[0] * scale, pt[1] * scale}
+		if !finite32(pt[0]) || !finite32(pt[1]) {
 			flush()
 			continue
 		}

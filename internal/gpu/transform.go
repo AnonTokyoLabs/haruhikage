@@ -57,7 +57,7 @@ func (b *Builder) prepareSlow(in *Instance, m scene.Affine, c *clip) bool {
 			if m.X-m.X != 0 || m.Y-m.Y != 0 {
 				return false
 			}
-		} else if _, ok := m.Inverse(); !ok {
+		} else if !m.Invertible() {
 			return false
 		}
 		in.Transform0 = [4]float32{m.A, m.C, m.X, 1}

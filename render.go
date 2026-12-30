@@ -283,11 +283,12 @@ type session struct {
 	num, den int64
 	fps      float64
 	rt       *paintRuntime
-	sc       scene.Scene
+	sc       [2]scene.Scene
+	scIdx    int
 	acc      accumulator
 
 	track                       bool
-	diff                        scene.Differ
+	same                        scene.SameTracker
 	cur                         int
 	firstStill, moved, wasMoved bool
 	current                     bool
@@ -299,7 +300,6 @@ func newSession(comp Composition, accelerated bool) *session {
 		cur:  -1,
 		rt:   newPaintRuntime(comp.Locale, comp.Dark, accelerated),
 	}
-	s.diff.Wide = true
 	s.num, s.den = comp.rate()
 	s.fps = float64(s.num) / float64(s.den)
 	return s
@@ -319,29 +319,22 @@ func (s *session) at(i int) time.Duration {
 func (s *session) build(i int) *scene.Scene { return s.buildAt(i, 0) }
 
 func (s *session) buildAt(i int, sub float64) *scene.Scene {
+	cur := &s.sc[s.scIdx]
+	prev := &s.sc[s.scIdx^1]
 	f := Frame{Count: s.comp.Frames, FPS: s.fps, index: i, sub: sub}
-	s.rt.buildScene(&s.sc, s.comp.Width, s.comp.Height, s.comp.Scale, s.comp.Background, s.comp.Transparent, func(p *Painter) {
+	s.rt.buildScene(cur, s.comp.Width, s.comp.Height, s.comp.Scale, s.comp.Background, s.comp.Transparent, func(p *Painter) {
 		s.comp.Draw(p, f)
 	})
 	if s.track {
-		s.follow(i, &s.sc)
+		s.follow(i, prev, cur)
 	}
-	return &s.sc
+	s.scIdx ^= 1
+	return cur
 }
 
-func (s *session) follow(i int, sc *scene.Scene) {
-	still := false
-	if damage, known := s.diff.Diff(sc); known {
-		still = true
-		frame := image.Rect(0, 0, sc.Width, sc.Height)
-		for _, r := range damage {
-			if r.Overlaps(frame) {
-				still = false
-				break
-			}
-		}
-	}
-	s.diff.Remember(sc)
+func (s *session) follow(i int, prev, cur *scene.Scene) {
+	still := s.same.Same(prev, cur)
+	s.same.Record(cur)
 	if i != s.cur {
 		s.cur, s.firstStill, s.wasMoved, s.moved = i, still, s.moved, false
 	} else if !still {

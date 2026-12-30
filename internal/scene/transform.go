@@ -471,6 +471,29 @@ func (m Affine) Inverse() (Affine, bool) {
 	return fromMatrix(adj)
 }
 
+// Invertible reports whether m has a finite inverse, matching the second return
+// value of m.Inverse() without computing the inverse matrix in the common 2D
+// affine case.
+func (m Affine) Invertible() bool {
+	if !m.Set {
+		return true
+	}
+	if m.G == 0 && m.H == 0 {
+		det := float64(m.A)*float64(m.D) - float64(m.B)*float64(m.C)
+		if absDet := math.Abs(det); absDet > 1e-12 && absDet < 1e12 {
+			// When |A..D|, |X..Y| < 1e12 and |det| > 1e-12, every component of the
+			// 2D inverse is bounded by 2e36 < math.MaxFloat32 and guaranteed finite.
+			if math.Abs(float64(m.X)) < 1e12 && math.Abs(float64(m.Y)) < 1e12 &&
+				math.Abs(float64(m.A)) < 1e12 && math.Abs(float64(m.B)) < 1e12 &&
+				math.Abs(float64(m.C)) < 1e12 && math.Abs(float64(m.D)) < 1e12 {
+				return true
+			}
+		}
+	}
+	_, ok := m.Inverse()
+	return ok
+}
+
 func (m Affine) Bounds(r Rect) Rect {
 	if !m.Set {
 		return r

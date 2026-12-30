@@ -34,6 +34,8 @@ const (
 
 	nvencFuncListVer     = nvencAPIVersion | (2 << 16) | (0x7 << 28)
 	nvencOpenSessExVer   = nvencAPIVersion | (1 << 16) | (0x7 << 28)
+	nvencCapsParamVer    = nvencAPIVersion | (1 << 16) | (0x7 << 28)
+	nvencEventParamsVer  = nvencAPIVersion | (1 << 16) | (0x7 << 28)
 	nvencPresetConfigVer = nvencAPIVersion | (4 << 16) | (0x7 << 28) | (1 << 31)
 	nvencConfigVer       = nvencAPIVersion | (8 << 16) | (0x7 << 28) | (1 << 31)
 	nvencRCParamsVer     = nvencAPIVersion | (1 << 16) | (0x7 << 28)
@@ -44,23 +46,25 @@ const (
 	nvencPicParamsVer    = nvencAPIVersion | (6 << 16) | (0x7 << 28) | (1 << 31)
 	nvencLockBSVer       = nvencAPIVersion | (1 << 16) | (0x7 << 28) | (1 << 31)
 
-	nvencSuccess           = 0
-	nvencErrNeedMoreInput  = 17
-	nvencDeviceTypeDirectX = 0
-	nvencInputResDirectX   = 0
-	nvencBufferUsageInput  = 0
-	nvencBufferFmtARGB     = 0x01000000 // little-endian B8G8R8A8 (DXGI_FORMAT_B8G8R8A8_UNORM)
-	nvencPicStructFrame    = 0x01
-	nvencPicFlagEOS        = 0x08
-	nvencFrameFieldFrame   = 0x01
-	nvencRCModeVBR         = 0x01
-	nvencTuningHighQuality = 1
-	nvencVUIFormatUnspec   = 5
-	nvencVUIBT709          = 1
-	nvencEntropyCABAC      = 1
-	nvencMultiPassDisabled = 0
-	nvencRingSize          = 8
-	nvencWriteRing         = 32
+	nvencSuccess                = 0
+	nvencErrNeedMoreInput       = 17
+	nvencDeviceTypeDirectX      = 0
+	nvencInputResDirectX        = 0
+	nvencBufferUsageInput       = 0
+	nvencBufferFmtARGB          = 0x01000000 // little-endian B8G8R8A8 (DXGI_FORMAT_B8G8R8A8_UNORM)
+	nvencPicStructFrame         = 0x01
+	nvencPicFlagEOS             = 0x08
+	nvencFrameFieldFrame        = 0x01
+	nvencRCModeVBR              = 0x01
+	nvencTuningHighQuality      = 1
+	nvencVUIFormatUnspec        = 5
+	nvencVUIBT709               = 1
+	nvencEntropyCABAC           = 1
+	nvencMultiPassDisabled      = 0
+	nvencCapsAsyncEncodeSupport = 30 // NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT
+	nvencCapsNumEncoderEngines  = 49 // NV_ENC_CAPS_NUM_ENCODER_ENGINES
+	nvencRingSize               = 16
+	nvencWriteRing              = 32
 )
 
 var (
@@ -419,8 +423,25 @@ type nvEncLockBitstream struct {
 	ReservedInternal      [8]uint32
 }
 
+type nvEncCapsParam struct {
+	Version     uint32
+	CapsToQuery uint32
+	Reserved    [62]uint32
+}
+
+type nvEncEventParams struct {
+	Version         uint32
+	Reserved        uint32
+	CompletionEvent uintptr
+	Reserved1       [253]uint32
+	_               uint32 // align Reserved2 to 8
+	Reserved2       [64]uintptr
+}
+
 // Compile-time ABI size assertions against NVENC SDK 12.1 x86_64 MSVC layout.
 const (
+	_ = uint(0) - uint(unsafe.Sizeof(nvEncCapsParam{})-256)
+	_ = uint(0) - uint(unsafe.Sizeof(nvEncEventParams{})-1544)
 	_ = uint(0) - uint(unsafe.Sizeof(nvEncRCParams{})-128)
 	_ = uint(0) - uint(unsafe.Sizeof(nvEncVUIParams{})-112)
 	_ = uint(0) - uint(unsafe.Sizeof(nvEncConfigH264{})-1792)
@@ -441,7 +462,73 @@ var (
 	nvencFuncs    nvEncFunctionList
 	nvencDLL      = syscall.NewLazyDLL(device.SystemDir() + `\nvEncodeAPI64.dll`)
 	nvencCreateFn = nvencDLL.NewProc("NvEncodeAPICreateInstance")
+
+	nvencKernel32     = syscall.NewLazyDLL(device.SystemDir() + `\kernel32.dll`)
+	procCreateEventW  = nvencKernel32.NewProc("CreateEventW")
+	procWaitSingleObj = nvencKernel32.NewProc("WaitForSingleObject")
+	procCloseHandle   = nvencKernel32.NewProc("CloseHandle")
+
+	nvencEnginesOnce sync.Once
+	nvencEnginesNum  int
 )
+
+func nvencGetCap(encoder uintptr, codecGUID guid, capID uint32) (int32, bool) {
+	if encoder == 0 || nvencFuncs.NvEncGetEncodeCaps == 0 {
+		return 0, false
+	}
+	p := nvEncCapsParam{Version: nvencCapsParamVer, CapsToQuery: capID}
+	var val int32
+	st, _, _ := syscall.SyscallN(nvencFuncs.NvEncGetEncodeCaps,
+		encoder,
+		uintptr(unsafe.Pointer(&codecGUID)),
+		uintptr(unsafe.Pointer(&p)),
+		uintptr(unsafe.Pointer(&val)))
+	return val, st == nvencSuccess
+}
+
+// HardwareEncoderEngines returns the number of physical NVENC hardware encoder
+// engines on the active NVIDIA GPU (e.g. 2 on RTX 4070 Ti/4080/4090/5070 Ti/5080,
+// 3 on RTX 5090, 1 on single-engine GPUs, or 0 when NVENC is unavailable).
+func HardwareEncoderEngines() int {
+	nvencEnginesOnce.Do(func() {
+		nvencEnginesNum = probeNVENCEngines()
+	})
+	return nvencEnginesNum
+}
+
+func probeNVENCEngines() int {
+	if os.Getenv("HARUHIKAGE_DISABLE_NVENC") == "1" {
+		return 0
+	}
+	if err := loadNVEnc(); err != nil {
+		return 0
+	}
+	lease, err := device.AcquireOnGPU()
+	if err != nil {
+		return 0
+	}
+	defer lease.Release()
+
+	var encoder uintptr
+	openParams := nvEncOpenSessionExParams{
+		Version:    nvencOpenSessExVer,
+		DeviceType: nvencDeviceTypeDirectX,
+		Device:     lease.Device,
+		APIVersion: nvencAPIVersion,
+	}
+	st, _, _ := syscall.SyscallN(nvencFuncs.NvEncOpenEncodeSessionEx,
+		uintptr(unsafe.Pointer(&openParams)),
+		uintptr(unsafe.Pointer(&encoder)))
+	if st != nvencSuccess || encoder == 0 {
+		return 0
+	}
+	defer syscall.SyscallN(nvencFuncs.NvEncDestroyEncoder, encoder)
+
+	if n, ok := nvencGetCap(encoder, nvencCodecH264GUID, nvencCapsNumEncoderEngines); ok && n > 0 {
+		return int(n)
+	}
+	return 1
+}
 
 func loadNVEnc() error {
 	nvencOnce.Do(func() {
@@ -469,20 +556,34 @@ type nvencSlot struct {
 	reg    uintptr // NV_ENC_REGISTERED_PTR
 	bs     uintptr // NV_ENC_OUTPUT_PTR
 	mapped uintptr // NV_ENC_INPUT_PTR (non-zero while in-flight)
+	event  uintptr // Win32 HANDLE registered with NvEncRegisterAsyncEvent (async mode)
+	ready  chan struct{}
 	inUse  bool
 }
 
 // nvencSink renders frames directly into D3D11 VRAM textures and encodes them
 // with hardware NVENC without any CPU pixel readback or raw-frame pipe.
 type nvencSink struct {
-	spec    Spec
-	frames  *d3d11.Frames
-	encoder uintptr
-	slots   [nvencRingSize]nvencSlot
-	next    int
-	last    int   // index of slot holding the most recently drawn frame (-1 if none)
-	flight  []int // FIFO queue of in-flight slot indices awaiting lock+write
-	frameNo uint32
+	spec     Spec
+	frames   *d3d11.Frames
+	encoder  uintptr
+	slots    [nvencRingSize]nvencSlot
+	next     int
+	last     int   // index of slot holding the most recently drawn frame (-1 if none)
+	flight   []int // FIFO queue of in-flight slot indices (sync mode)
+	frameNo  uint32
+	async    bool
+	eosEvent uintptr
+
+	// Async completion drain goroutine: WaitForSingleObject runs without holding
+	// encMu so the main D3D11 thread overlaps scene building, DrawTarget, and
+	// NvEncEncodePicture with NVENC hardware encoding.
+	encMu       sync.Mutex
+	drainCh     chan int
+	drainDone   chan struct{}
+	drainClosed bool
+	drainErrMu  sync.Mutex
+	drainErr    error
 
 	// Lightweight ffmpeg -c:v copy muxer receiving only compressed Annex-B packets
 	// via a dedicated background writer goroutine so pipe writes never stall render/NVENC.
@@ -654,27 +755,39 @@ func (s *nvencSink) open(ffmpegPath string) error {
 		hevc.HEVCVUIParameters = vui
 	}
 
+	if asyncCap, ok := nvencGetCap(s.encoder, codecGUID, nvencCapsAsyncEncodeSupport); ok && asyncCap > 0 &&
+		nvencFuncs.NvEncRegisterAsyncEvent != 0 && nvencFuncs.NvEncUnregisterAsyncEvent != 0 &&
+		os.Getenv("HARUHIKAGE_NVENC_SYNC") != "1" {
+		s.async = true
+	}
+
 	initParams := nvEncInitializeParams{
-		Version:         nvencInitParamsVer,
-		EncodeGUID:      codecGUID,
-		PresetGUID:      presetGUID,
-		EncodeWidth:     uint32(s.spec.W),
-		EncodeHeight:    uint32(s.spec.H),
-		DARWidth:        uint32(s.spec.W),
-		DARHeight:       uint32(s.spec.H),
-		FrameRateNum:    uint32(s.spec.Num),
-		FrameRateDen:    uint32(s.spec.Den),
-		EnablePTD:       1,
-		EncodeConfig:    &cfg,
-		MaxEncodeWidth:  uint32(s.spec.W),
-		MaxEncodeHeight: uint32(s.spec.H),
-		TuningInfo:      nvencTuningHighQuality,
+		Version:           nvencInitParamsVer,
+		EncodeGUID:        codecGUID,
+		PresetGUID:        presetGUID,
+		EncodeWidth:       uint32(s.spec.W),
+		EncodeHeight:      uint32(s.spec.H),
+		DARWidth:          uint32(s.spec.W),
+		DARHeight:         uint32(s.spec.H),
+		FrameRateNum:      uint32(s.spec.Num),
+		FrameRateDen:      uint32(s.spec.Den),
+		EnablePTD:         1,
+		EncodeConfig:      &cfg,
+		MaxEncodeWidth:    uint32(s.spec.W),
+		MaxEncodeHeight:   uint32(s.spec.H),
+		TuningInfo:        nvencTuningHighQuality,
+	}
+	if s.async {
+		initParams.EnableEncodeAsync = 1
 	}
 	st, _, _ = syscall.SyscallN(nvencFuncs.NvEncInitializeEncoder,
 		s.encoder,
 		uintptr(unsafe.Pointer(&initParams)))
 	if st != nvencSuccess {
 		return fmt.Errorf("haruhikage: nvenc: InitializeEncoder failed (status=%d)", st)
+	}
+	if s.async {
+		device.ProtectContext(dev)
 	}
 
 	// 4. Allocate ring of D3D11 render target textures + register with NVENC + bitstream buffers.
@@ -712,6 +825,23 @@ func (s *nvencSink) open(ffmpegPath string) error {
 			return fmt.Errorf("haruhikage: nvenc: CreateBitstreamBuffer[%d] failed (status=%d)", i, st)
 		}
 		slot.bs = bs.BitstreamBuffer
+
+		if s.async {
+			ev, err := s.createAsyncEvent()
+			if err != nil {
+				return err
+			}
+			slot.event = ev
+			slot.ready = make(chan struct{}, 1)
+			slot.ready <- struct{}{}
+		}
+	}
+	if s.async {
+		ev, err := s.createAsyncEvent()
+		if err != nil {
+			return err
+		}
+		s.eosEvent = ev
 	}
 
 	// 5. Launch lightweight ffmpeg -c:v copy muxer receiving ONLY compressed Annex-B bitstream.
@@ -728,7 +858,126 @@ func (s *nvencSink) open(ffmpegPath string) error {
 	s.stopCh = make(chan struct{})
 	s.writerDone = make(chan struct{})
 	go s.runWriter()
+	if s.async {
+		s.drainCh = make(chan int, nvencRingSize)
+		s.drainDone = make(chan struct{})
+		go s.runDrain()
+	}
 	return nil
+}
+
+func (s *nvencSink) createAsyncEvent() (uintptr, error) {
+	ev, _, err := procCreateEventW.Call(0, 0, 0, 0)
+	if ev == 0 {
+		return 0, fmt.Errorf("haruhikage: nvenc: CreateEventW failed: %w", err)
+	}
+	ep := nvEncEventParams{Version: nvencEventParamsVer, CompletionEvent: ev}
+	st, _, _ := syscall.SyscallN(nvencFuncs.NvEncRegisterAsyncEvent,
+		s.encoder,
+		uintptr(unsafe.Pointer(&ep)))
+	if st != nvencSuccess {
+		procCloseHandle.Call(ev)
+		return 0, fmt.Errorf("haruhikage: nvenc: RegisterAsyncEvent failed (status=%d)", st)
+	}
+	return ev, nil
+}
+
+func (s *nvencSink) setDrainErr(err error) {
+	if err == nil {
+		return
+	}
+	s.drainErrMu.Lock()
+	if s.drainErr == nil {
+		s.drainErr = err
+	}
+	s.drainErrMu.Unlock()
+}
+
+func (s *nvencSink) getDrainErr() error {
+	s.drainErrMu.Lock()
+	defer s.drainErrMu.Unlock()
+	return s.drainErr
+}
+
+func (s *nvencSink) recycleBuf(buf []byte) {
+	select {
+	case s.freeCh <- buf[:0]:
+	default:
+	}
+}
+
+func (s *nvencSink) runDrain() {
+	defer close(s.drainDone)
+	const waitObject0 = 0
+	const waitTimeoutMs = 20000
+	for idx := range s.drainCh {
+		slot := &s.slots[idx]
+		r, _, _ := procWaitSingleObj.Call(slot.event, waitTimeoutMs)
+		if r != waitObject0 {
+			s.setDrainErr(fmt.Errorf("haruhikage: nvenc: async completion wait failed (result=%#x)", r))
+			slot.ready <- struct{}{}
+			return
+		}
+		// Obtain buffer before taking encMu so muxer backpressure never stalls
+		// main-thread NVENC picture submission.
+		var buf []byte
+		select {
+		case buf = <-s.freeCh:
+		case <-s.stopCh:
+			slot.ready <- struct{}{}
+			return
+		case <-s.writerDone:
+			s.setDrainErr(s.formatMuxErr(s.writeErr))
+			slot.ready <- struct{}{}
+			return
+		}
+
+		s.encMu.Lock()
+		lock := nvEncLockBitstream{
+			Version:         nvencLockBSVer,
+			OutputBitstream: slot.bs,
+		}
+		st, _, _ := syscall.SyscallN(nvencFuncs.NvEncLockBitstream,
+			s.encoder,
+			uintptr(unsafe.Pointer(&lock)))
+		if st != nvencSuccess {
+			s.encMu.Unlock()
+			s.recycleBuf(buf)
+			s.setDrainErr(fmt.Errorf("haruhikage: nvenc: LockBitstream failed (status=%d)", st))
+			slot.ready <- struct{}{}
+			return
+		}
+		n := int(lock.BitstreamSizeInBytes)
+		if n > 0 && lock.BitstreamBufferPtr != 0 {
+			if cap(buf) < n {
+				buf = make([]byte, n)
+			} else {
+				buf = buf[:n]
+			}
+			copy(buf, unsafe.Slice((*byte)(cptr(lock.BitstreamBufferPtr)), n))
+		} else {
+			buf = buf[:0]
+		}
+		syscall.SyscallN(nvencFuncs.NvEncUnlockBitstream, s.encoder, slot.bs)
+		s.encMu.Unlock()
+
+		// Bitstream is copied and unlocked; the main D3D11 thread will unmap
+		// slot.mapped before reusing slot.rtv.
+		slot.ready <- struct{}{}
+
+		if len(buf) > 0 {
+			select {
+			case s.writeCh <- buf:
+			case <-s.stopCh:
+				return
+			case <-s.writerDone:
+				s.setDrainErr(s.formatMuxErr(s.writeErr))
+				return
+			}
+		} else {
+			s.recycleBuf(buf)
+		}
+	}
 }
 
 func (s *nvencSink) runWriter() {
@@ -776,12 +1025,50 @@ loop:
 func (s *nvencSink) submitNextSlot(fill func(slot *nvencSlot) error) error {
 	idx := s.next
 	s.next = (s.next + 1) % nvencRingSize
-	for s.slots[idx].inUse {
+	slot := &s.slots[idx]
+	if s.async {
+		select {
+		case <-slot.ready:
+		case <-s.drainDone:
+			if err := s.getDrainErr(); err != nil {
+				return err
+			}
+			return errors.New("haruhikage: nvenc: async drain stopped unexpectedly")
+		}
+		if err := s.getDrainErr(); err != nil {
+			slot.ready <- struct{}{}
+			return err
+		}
+		if slot.mapped != 0 {
+			s.encMu.Lock()
+			s.unmapSlot(slot)
+			s.encMu.Unlock()
+		}
+		if err := fill(slot); err != nil {
+			slot.ready <- struct{}{}
+			return err
+		}
+		if err := s.submitSlot(idx); err != nil {
+			slot.ready <- struct{}{}
+			return err
+		}
+		s.last = idx
+		select {
+		case s.drainCh <- idx:
+		case <-s.drainDone:
+			if err := s.getDrainErr(); err != nil {
+				return err
+			}
+			return errors.New("haruhikage: nvenc: async drain stopped unexpectedly")
+		}
+		return nil
+	}
+	for slot.inUse {
 		if err := s.drainOne(); err != nil {
 			return err
 		}
 	}
-	if err := fill(&s.slots[idx]); err != nil {
+	if err := fill(slot); err != nil {
 		return err
 	}
 	if err := s.submitSlot(idx); err != nil {
@@ -832,6 +1119,10 @@ func (s *nvencSink) Hold(_ int) error {
 
 func (s *nvencSink) submitSlot(idx int) error {
 	slot := &s.slots[idx]
+	if s.async {
+		s.encMu.Lock()
+		defer s.encMu.Unlock()
+	}
 	m := nvEncMapInputResource{
 		Version:            nvencMapResVer,
 		RegisteredResource: slot.reg,
@@ -853,6 +1144,7 @@ func (s *nvencSink) submitSlot(idx int) error {
 		InputTimeStamp:  uint64(s.frameNo),
 		InputBuffer:     slot.mapped,
 		OutputBitstream: slot.bs,
+		CompletionEvent: slot.event,
 		BufferFmt:       m.MappedBufferFmt,
 		PictureStruct:   nvencPicStructFrame,
 	}
@@ -867,7 +1159,9 @@ func (s *nvencSink) submitSlot(idx int) error {
 		return fmt.Errorf("haruhikage: nvenc: EncodePicture failed (status=%d)", st)
 	}
 	slot.inUse = true
-	s.flight = append(s.flight, idx)
+	if !s.async {
+		s.flight = append(s.flight, idx)
+	}
 	return nil
 }
 
@@ -934,12 +1228,31 @@ func (s *nvencSink) unmapSlot(slot *nvencSlot) {
 }
 
 func (s *nvencSink) Flush() error {
+	var eosSubmitted bool
 	if s.encoder != 0 {
 		eos := nvEncPicParams{
-			Version:        nvencPicParamsVer,
-			EncodePicFlags: nvencPicFlagEOS,
+			Version:         nvencPicParamsVer,
+			EncodePicFlags:  nvencPicFlagEOS,
+			CompletionEvent: s.eosEvent,
 		}
-		syscall.SyscallN(nvencFuncs.NvEncEncodePicture, s.encoder, uintptr(unsafe.Pointer(&eos)))
+		if s.async {
+			s.encMu.Lock()
+		}
+		st, _, _ := syscall.SyscallN(nvencFuncs.NvEncEncodePicture, s.encoder, uintptr(unsafe.Pointer(&eos)))
+		if s.async {
+			s.encMu.Unlock()
+		}
+		eosSubmitted = st == nvencSuccess
+	}
+	if s.async {
+		s.stopDrain()
+		if eosSubmitted && s.eosEvent != 0 {
+			procWaitSingleObj.Call(s.eosEvent, 5000)
+		}
+		for i := range s.slots {
+			s.unmapSlot(&s.slots[i])
+		}
+		return s.getDrainErr()
 	}
 	for len(s.flight) > 0 {
 		if err := s.drainOne(); err != nil {
@@ -949,12 +1262,22 @@ func (s *nvencSink) Flush() error {
 	return nil
 }
 
+func (s *nvencSink) stopDrain() {
+	if s.drainDone == nil {
+		return
+	}
+	if !s.drainClosed {
+		s.drainClosed = true
+		close(s.drainCh)
+	}
+	<-s.drainDone
+}
+
 func (s *nvencSink) Frame(int, []byte) error {
 	return errors.New("haruhikage: nvencSink expects GPU scenes, not CPU pixel buffers")
 }
 
-func (s *nvencSink) muxFailed(err error) error {
-	s.stopWriterAbort()
+func (s *nvencSink) formatMuxErr(err error) error {
 	if msg := strings.TrimSpace(s.errs.String()); msg != "" {
 		return errors.New("haruhikage: nvenc muxer: " + msg)
 	}
@@ -962,6 +1285,11 @@ func (s *nvencSink) muxFailed(err error) error {
 		return errors.New("haruhikage: nvenc muxer: writer stopped unexpectedly")
 	}
 	return fmt.Errorf("haruhikage: nvenc muxer: %w", err)
+}
+
+func (s *nvencSink) muxFailed(err error) error {
+	s.stopWriterAbort()
+	return s.formatMuxErr(err)
 }
 
 func (s *nvencSink) Close() error {
@@ -1013,8 +1341,9 @@ func (s *nvencSink) stopWriterAbort() {
 }
 
 func (s *nvencSink) Abort() {
-	s.releaseNVEnc()
 	s.stopWriterAbort()
+	s.stopDrain()
+	s.releaseNVEnc()
 	s.removeSound()
 }
 
@@ -1025,7 +1354,20 @@ func (s *nvencSink) removeSound() {
 	}
 }
 
+func (s *nvencSink) releaseEvent(ev *uintptr) {
+	if *ev == 0 {
+		return
+	}
+	if s.encoder != 0 && nvencFuncs.NvEncUnregisterAsyncEvent != 0 {
+		ep := nvEncEventParams{Version: nvencEventParamsVer, CompletionEvent: *ev}
+		syscall.SyscallN(nvencFuncs.NvEncUnregisterAsyncEvent, s.encoder, uintptr(unsafe.Pointer(&ep)))
+	}
+	procCloseHandle.Call(*ev)
+	*ev = 0
+}
+
 func (s *nvencSink) releaseNVEnc() {
+	s.stopDrain()
 	for i := range s.slots {
 		slot := &s.slots[i]
 		if s.encoder != 0 {
@@ -1042,10 +1384,12 @@ func (s *nvencSink) releaseNVEnc() {
 				slot.reg = 0
 			}
 		}
+		s.releaseEvent(&slot.event)
 		d3d11.ReleaseCOM(&slot.rtv)
 		d3d11.ReleaseCOM(&slot.tex)
 		slot.inUse = false
 	}
+	s.releaseEvent(&s.eosEvent)
 	s.flight = nil
 	if s.encoder != 0 {
 		syscall.SyscallN(nvencFuncs.NvEncDestroyEncoder, s.encoder)
