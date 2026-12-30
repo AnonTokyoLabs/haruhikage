@@ -225,10 +225,19 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 		i = 1
 	}
 	wantLasting := s.wantLasting[i]
+	wantLastingArea := 0
+	for _, r := range wantLasting {
+		wantLastingArea += (r.X + 1) * (r.Y + 1)
+	}
+	transientArea := 0
 	var wantTransient []image.Point
 	if !color {
 		for _, g := range s.transient {
 			want += (int(g.W) + 1) * (int(g.H) + 1)
+			transientArea += (int(g.W) + 1) * (int(g.H) + 1)
+		}
+		for _, r := range s.wantTransient {
+			transientArea += (r.X + 1) * (r.Y + 1)
 		}
 		if len(s.transientSizes) == 0 {
 			wantTransient = s.wantTransient
@@ -242,9 +251,13 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	}
 	// Keep recent glyphs for text scrolled back to or a page shown again,
 	// but grow past the budget only for what the current frame draws.
+	// Do not double-count single-frame transient masks when deciding whether
+	// to evict recent glyphs, while still growing the atlas generously below
+	// so repeated frames do not thrash MakeRoom.
 	since := s.frame - min(s.frame, keptGlyphFrames)
 	keep, area := s.keptEntries(color, since, s.frame)
 	need := want + area
+	lastingNeed := wantLastingArea + area
 	hasRecent := false
 	for _, e := range keep {
 		if e.used < s.frame {
@@ -255,11 +268,19 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	keptSizes := entrySizes(keep)
 	if hasRecent {
 		budgetArea := max(keptAtlasBytes/a.BPP, a.W*a.H)
+		if !color && transientArea > 0 {
+			// When single-frame transient path masks share the 1-BPP mask atlas
+			// with lasting glyphs, allow growing up to MaxAtlasSize (16 MB) before
+			// evicting recent glyphs so repeated dynamic-stroke frames do not thrash
+			// DirectWrite re-rasterization at 2048×2048.
+			budgetArea = max(budgetArea, scene.MaxAtlasSize*scene.MaxAtlasSize)
+		}
 		budgetW, budgetH := a.W, a.H
 		for budgetW*budgetH < budgetArea && (budgetW < scene.MaxAtlasSize || budgetH < scene.MaxAtlasSize) {
 			budgetW, budgetH = min(budgetW*2, scene.MaxAtlasSize), min(budgetH*2, scene.MaxAtlasSize)
 		}
-		if need*2 > budgetArea || !scene.CanPack(budgetW, budgetH, keptSizes, wantLasting, wantTransient) {
+		atMax := a.W >= scene.MaxAtlasSize && a.H >= scene.MaxAtlasSize
+		if (grow && atMax) || lastingNeed*2+transientArea > budgetArea || !scene.CanPack(budgetW, budgetH, keptSizes, wantLasting, wantTransient) {
 			since = s.frame
 			current := keep[:0]
 			for _, e := range keep {

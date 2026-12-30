@@ -577,7 +577,7 @@ func (b *Builder) tryPatch(s *scene.Scene, folded bool) bool {
 		}
 		if cullingActive {
 			if !b.havePlan {
-				if op.Kind == scene.OpFill && op.Paint == scene.PaintSolid && op.Color.A == 255 &&
+				if idx > 0 && op.Kind == scene.OpFill && op.Paint == scene.PaintSolid && op.Color.A == 255 &&
 					!op.Transform.Set && (op.Opacity == 0 || op.Opacity == 1) {
 					return false
 				}

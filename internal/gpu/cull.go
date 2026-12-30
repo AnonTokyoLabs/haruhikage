@@ -81,18 +81,25 @@ func (b *Builder) planCull(s *scene.Scene) {
 		return
 	}
 	// Sprite and glyph-only scenes have nothing that can hide an earlier op.
-	// Avoid their bounds pass and per-op planning storage entirely. This is
-	// deliberately conservative: clipping and wide alpha are checked below.
-	candidate := false
-	for i := range s.Ops {
+	// Op 0 has no earlier op to hide either, and nothing after the last
+	// candidate occluder can hide or be hidden. Avoid planning past lastCand.
+	// This is deliberately conservative: clipping and wide alpha are checked below.
+	lastCand := -1
+	for i := n - 1; i >= 1; i-- {
 		op := &s.Ops[i]
 		if op.Kind == scene.OpFill && op.Paint == scene.PaintSolid && op.Color.A == 255 &&
-			!op.Transform.Set && (op.Opacity == 0 || op.Opacity == 1) {
-			candidate = true
+			!op.Transform.Set && (op.Opacity == 0 || op.Opacity == 1) && !op.Rect.Empty() {
+			if op.Radii != [4]float32{} {
+				radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
+				if radii != [4]float32{} && shadowCore(op.Rect, radii, op.Continuous).Empty() {
+					continue
+				}
+			}
+			lastCand = i
 			break
 		}
 	}
-	if !candidate {
+	if lastCand < 1 {
 		return
 	}
 	if cap(b.plan) < n {
@@ -101,11 +108,11 @@ func (b *Builder) planCull(s *scene.Scene) {
 	plan := b.plan[:n]
 
 	// Forwards: what each op can change, and what it certainly covers,
-	// with the clips as Build keeps them.
+	// with the clips as Build keeps them, up to the last candidate occluder.
 	root := clip{rect: scene.Rect{X: -1e6, Y: -1e6, W: 2e6, H: 2e6}, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
 		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}, maskSlot: -1}
 	stack := append(b.planStack[:0], root)
-	haveOccluder := false
+	lastOcc := -1
 	rp := &b.rp
 	recording := rp.recording
 	curCtx := clipCtx{root.rect, root.radii, root.scissor}
@@ -122,7 +129,7 @@ func (b *Builder) planCull(s *scene.Scene) {
 	lastPlan := rp.lastPlan
 	lastPlanClips := rp.lastPlanClips
 	differ := b.Differ
-	for i := range s.Ops {
+	for i := 0; i <= lastCand; i++ {
 		op := &s.Ops[i]
 		cur := &stack[len(stack)-1]
 		switch op.Kind {
@@ -181,15 +188,49 @@ func (b *Builder) planCull(s *scene.Scene) {
 				rp.plan[i] = cullCache{ok: true, clipID: curClipID, masked: cur.masked, info: plan[i]}
 			}
 		} else {
-			plan[i] = cullInfo{}
-			b.planOp(s, op, cur, &plan[i])
+			// When not recording for replay, defer visible-bounds computation
+			// (including Affine.Bounds) to the backward pass only when an actual
+			// occluder follows this op. Store cur.scissor in plan[i].vis for
+			// lazy evaluation and compute only occluder/barrier info here.
+			var info cullInfo
+			switch op.Kind {
+			case scene.OpEffect:
+				if int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil && s.Effects[op.Start].Effect.Backdrop {
+					info.barrier = true
+				}
+			case scene.OpFill:
+				if !op.Rect.Empty() {
+					info.vis = cur.scissor
+					if op.Paint == scene.PaintSolid && op.Color.A == 255 && !op.Transform.Set && (op.Opacity == 0 || op.Opacity == 1) {
+						info.occ = b.occluderOf(s, op, cur)
+					}
+				}
+			case scene.OpShadow:
+				if !op.Rect.Empty() || (op.Inset && !op.Cast.Empty()) {
+					info.vis = cur.scissor
+				}
+			case scene.OpHole, scene.OpImage:
+				if !op.Rect.Empty() {
+					info.vis = cur.scissor
+				}
+			case scene.OpGlyphs:
+				info.vis = cur.scissor
+			}
+			plan[i] = info
 		}
-		if !plan[i].occ.Empty() {
-			haveOccluder = true
+		if i > 0 && !plan[i].occ.Empty() {
+			lastOcc = i
+		}
+	}
+	if lastCand+1 < n {
+		clear(plan[lastCand+1:])
+		if recording {
+			clear(rp.plan[lastCand+1:])
 		}
 	}
 	b.planStack = stack[:0]
 	b.havePlan = true
+	haveOccluder := lastOcc > 0
 	if recording {
 		rp.haveOccluder = haveOccluder
 	}
@@ -203,6 +244,9 @@ func (b *Builder) planCull(s *scene.Scene) {
 		}
 		afterOcc = rp.afterOcc[:n]
 		rp.afterOcc = afterOcc
+		if lastOcc+1 < n {
+			clear(afterOcc[lastOcc+1:])
+		}
 	}
 
 	// Backwards: an op inside an occluder after it is left out.
@@ -210,7 +254,7 @@ func (b *Builder) planCull(s *scene.Scene) {
 	var area [cullOccluders]int64
 	var occUnion Scissor
 	count := 0
-	for i := n - 1; i >= 0; i-- {
+	for i := lastOcc; i >= 0; i-- {
 		op := &s.Ops[i]
 		pi := &plan[i]
 		if pi.barrier {
@@ -226,6 +270,16 @@ func (b *Builder) planCull(s *scene.Scene) {
 		}
 		if count > 0 {
 			vis := pi.vis
+			if !recording && !vis.Empty() {
+				switch op.Kind {
+				case scene.OpFill:
+					vis = visibleOf(vis, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
+				case scene.OpShadow:
+					vis = visibleOf(vis, op.Transform.Bounds(shadowSupport(op)), cullMargin(op.Transform))
+				case scene.OpHole, scene.OpImage:
+					vis = visibleOf(vis, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
+				}
+			}
 			if op.Kind == scene.OpGlyphs {
 				if recording {
 					c := &rp.plan[i]

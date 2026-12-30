@@ -764,6 +764,7 @@ type pathState struct {
 	pix       []byte
 	stroke    strokeBufs
 	reached   []bool
+	tileBoxes []tileBox
 	cross     []pathCrossing
 	crowded   uint64
 	painted   uint64
@@ -772,6 +773,10 @@ type pathState struct {
 	told      bool
 	clips     map[uint64]*pathClip
 	swept     uint64
+}
+
+type tileBox struct {
+	x0, y0, x1, y1 int32
 }
 
 func (ps *pathState) lost(why string) {
@@ -896,7 +901,10 @@ func (p *Painter) drawPath(f *flatPath, width float32, c Color) {
 		ps.painted, ps.large, ps.switching = p.rt.paints, ps.large[:0], false
 	}
 	large := w > pathTile || h > pathTile
-	tiled := w > pathMaskMax || h > pathMaskMax || large && ps.crowded >= p.rt.paints
+	// Large stroked paths are sparse 1D curves whose full bounding box wastes
+	// atlas area and triggers periodic MakeRoom thrashing when crowded expires;
+	// tile them into tight per-tile sub-boxes immediately.
+	tiled := w > pathMaskMax || h > pathMaskMax || large && (hw > 0 || ps.crowded >= p.rt.paints)
 	if !tiled {
 		if p.pathMask(sum, f, hw, x0, y0, w, h, false, tint) {
 			if large {
@@ -913,13 +921,21 @@ func (p *Painter) drawPath(f *flatPath, width float32, c Color) {
 			tiled = large
 		}
 	}
-	if tiled && !p.pathTiles(sum, f, hw, x0, y0, w, h, tint) {
-		if w <= pathMaskMax && h <= pathMaskMax {
-			if p.pathMask(sum, f, hw, x0, y0, w, h, false, tint) {
-				ps.large = append(ps.large, sum)
-			}
+	if tiled {
+		ok := false
+		if hw > 0 {
+			ok = p.pathStrokeTiles(sum, f, hw, x0, y0, w, h, pathTile, tint)
 		} else {
-			ps.lost("exceeds pathTilesMax tiles")
+			ok = p.pathTiles(sum, f, hw, x0, y0, w, h, tint)
+		}
+		if !ok {
+			if w <= pathMaskMax && h <= pathMaskMax {
+				if p.pathMask(sum, f, hw, x0, y0, w, h, false, tint) {
+					ps.large = append(ps.large, sum)
+				}
+			} else {
+				ps.lost("exceeds pathTilesMax tiles")
+			}
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
@@ -949,6 +965,159 @@ func (p *Painter) pathMask(key uint64, f *flatPath, hw, x0, y0 float32, w, h int
 	g := tint
 	g.X, g.Y, g.W, g.H, g.U, g.V, g.UW, g.VH = x0, y0, float32(gi.W), float32(gi.H), gi.X, gi.Y, gi.W, gi.H
 	p.s.Glyphs = append(p.s.Glyphs, g)
+	return true
+}
+
+func floorI32(v float32) int32 {
+	i := int32(v)
+	if float32(i) > v {
+		i--
+	}
+	return i
+}
+
+func ceilI32(v float32) int32 {
+	i := int32(v)
+	if float32(i) < v {
+		i++
+	}
+	return i
+}
+
+// pathStrokeTiles splits a stroked path into t×t grid cells and shrinks each
+// touched cell to the tight pixel bounding box of the stroke segments entering it.
+func (p *Painter) pathStrokeTiles(key uint64, f *flatPath, hw, x0, y0 float32, w, h, t int, tint scene.Glyph) bool {
+	ps := p.pathState()
+	v, s := p.clip, float64(p.scale)
+	span := func(from, to float32, origin float32, n int) (int, int) {
+		a := math.Floor((float64(from)*s - float64(origin) - 1) / float64(t))
+		b := math.Ceil((float64(to)*s - float64(origin) + 1) / float64(t))
+		return int(max(a, 0)), int(min(b, float64(n)))
+	}
+	c0, c1 := span(v.X, v.X+v.W, x0, (w+t-1)/t)
+	r0, r1 := span(v.Y, v.Y+v.H, y0, (h+t-1)/t)
+	cols, rows := c1-c0, r1-r0
+	if cols <= 0 || rows <= 0 {
+		return true
+	}
+	if cols*rows > pathTilesMax {
+		return false
+	}
+	boxes := ps.tileBoxes
+	if cap(boxes) < cols*rows {
+		boxes = make([]tileBox, cols*rows)
+	}
+	boxes = boxes[:cols*rows]
+	for i := range boxes {
+		boxes[i] = tileBox{x0: math.MaxInt32, y0: math.MaxInt32}
+	}
+	ps.tileBoxes = boxes
+
+	m, invSize := f.reach(hw)+2, 1/float32(t)
+	w32, h32 := int32(w), int32(h)
+	addSeg := func(ax, ay, bx, by float32) {
+		minAY, maxAY := min(ay, by), max(ay, by)
+		lo := max(int(floorI32((minAY-m)*invSize)), r0)
+		hi := min(int(floorI32((maxAY+m)*invSize)), r1-1)
+		if lo > hi {
+			return
+		}
+		var invDY, invDX float32
+		if ay != by {
+			invDY = 1 / (by - ay)
+		}
+		if ax != bx {
+			invDX = 1 / (bx - ax)
+		}
+		minAX, maxAX := min(ax, bx), max(ax, bx)
+		sy0All, sy1All := floorI32(minAY-m), ceilI32(maxAY+m)
+		for r := lo; r <= hi; r++ {
+			ry0 := int32(r * t)
+			ry1 := min(ry0+int32(t), h32)
+			xl, xh := minAX, maxAX
+			if invDY != 0 {
+				k0 := (float32(ry0) - m - ay) * invDY
+				k1 := (float32(ry1) + m - ay) * invDY
+				if k0 > k1 {
+					k0, k1 = k1, k0
+				}
+				if k0 < 0 {
+					k0 = 0
+				}
+				if k1 > 1 {
+					k1 = 1
+				}
+				xa, xb := ax+(bx-ax)*k0, ax+(bx-ax)*k1
+				xl, xh = min(xa, xb), max(xa, xb)
+			}
+			cl := max(int(floorI32((xl-m)*invSize)), c0)
+			ch := min(int(floorI32((xh+m)*invSize)), c1-1)
+			if cl > ch {
+				continue
+			}
+			segY0, segY1 := max(sy0All, ry0), min(sy1All, ry1)
+			bx0All, bx1All := floorI32(xl-m), ceilI32(xh+m)
+			rowBase := (r - r0) * cols
+			for c := cl; c <= ch; c++ {
+				cx0 := int32(c * t)
+				cx1 := min(cx0+int32(t), w32)
+				bx0, bx1 := max(bx0All, cx0), min(bx1All, cx1)
+				by0, by1 := segY0, segY1
+				if invDX != 0 && ch > cl {
+					k0 := (float32(cx0) - m - ax) * invDX
+					k1 := (float32(cx1) + m - ax) * invDX
+					if k0 > k1 {
+						k0, k1 = k1, k0
+					}
+					if k0 < 0 {
+						k0 = 0
+					}
+					if k1 > 1 {
+						k1 = 1
+					}
+					ya, yb := ay+(by-ay)*k0, ay+(by-ay)*k1
+					by0 = max(floorI32(min(ya, yb)-m), ry0)
+					by1 = min(ceilI32(max(ya, yb)+m), ry1)
+				}
+				if bx0 < bx1 && by0 < by1 {
+					tb := &boxes[rowBase+c-c0]
+					if bx0 < tb.x0 {
+						tb.x0 = bx0
+					}
+					if by0 < tb.y0 {
+						tb.y0 = by0
+					}
+					if bx1 > tb.x1 {
+						tb.x1 = bx1
+					}
+					if by1 > tb.y1 {
+						tb.y1 = by1
+					}
+				}
+			}
+		}
+	}
+	for i := range f.polys() {
+		poly := f.poly(i)
+		for k := 1; k < len(poly); k++ {
+			addSeg(poly[k-1][0]-x0, poly[k-1][1]-y0, poly[k][0]-x0, poly[k][1]-y0)
+		}
+		if f.closed[i] {
+			last := poly[len(poly)-1]
+			addSeg(last[0]-x0, last[1]-y0, poly[0][0]-x0, poly[0][1]-y0)
+		}
+	}
+	for i := range boxes {
+		tb := boxes[i]
+		if tb.x0 >= tb.x1 || tb.y0 >= tb.y1 {
+			continue
+		}
+		tx, ty, tw, th := int(tb.x0), int(tb.y0), int(tb.x1-tb.x0), int(tb.y1-tb.y0)
+		mask := tileKey(key, tx, ty, tw, th)
+		if p.pathMask(mask, f, hw, x0+float32(tx), y0+float32(ty), tw, th, false, tint) {
+			ps.large = append(ps.large, mask)
+		}
+	}
 	return true
 }
 
@@ -1187,6 +1356,8 @@ func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 
 type strokeBufs struct {
 	line    [][2]float32
+	unroll  [][2]float32
+	sub     [][2]float32
 	dasher  geom.Dasher[float32]
 	reach   float32
 	stroked int
@@ -1200,20 +1371,86 @@ func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float3
 	b.dasher.MaxCuts = strokeCutsMax
 	b.dasher.AppendRemainderOnLimit = true
 	b.dasher.MinDist = 1.0 / 64
+	reach := f.reach(hw) + 2
 	if len(f.dash) > 0 {
 		b.reach = f.reach(hw) + 1
 	}
+	w, h := z.Size()
+	vMinX, vMinY, vMaxX, vMaxY := -reach, -reach, float32(w)+reach, float32(h)+reach
+	farOut := func(pt [2]float32) bool {
+		return pt[0] < vMinX || pt[0] > vMaxX || pt[1] < vMinY || pt[1] > vMaxY
+	}
+	segNear := func(a, c [2]float32) bool {
+		return max(a[0], c[0]) >= vMinX && min(a[0], c[0]) <= vMaxX &&
+			max(a[1], c[1]) >= vMinY && min(a[1], c[1]) <= vMaxY
+	}
 	for i := range f.polys() {
 		pts := b.line[:0]
+		pMinX, pMinY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+		pMaxX, pMaxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
 		for _, pt := range f.poly(i) {
-			pts = appendPoint(pts, [2]float32{pt[0] - x0, pt[1] - y0})
+			q := [2]float32{pt[0] - x0, pt[1] - y0}
+			pts = appendPoint(pts, q)
+			if q[0] < pMinX {
+				pMinX = q[0]
+			}
+			if q[0] > pMaxX {
+				pMaxX = q[0]
+			}
+			if q[1] < pMinY {
+				pMinY = q[1]
+			}
+			if q[1] > pMaxY {
+				pMaxY = q[1]
+			}
 		}
 		closed := f.closed[i]
 		if closed && len(pts) > 2 && pts[0] == pts[len(pts)-1] {
 			pts = pts[:len(pts)-1]
 		}
+		if len(pts) == 0 || pMaxX < vMinX || pMinX > vMaxX || pMaxY < vMinY || pMinY > vMaxY {
+			b.line = pts
+			continue
+		}
 		if len(f.dash) == 0 || b.dasher.Cuts >= strokeCutsMax {
-			b.line = strokeLine(z, pts, closed, f, hw, [2]float32{1, 0})
+			if len(pts) <= 2 || (pMinX >= vMinX && pMaxX <= vMaxX && pMinY >= vMinY && pMaxY <= vMaxY) {
+				b.line = strokeLine(z, pts, closed, f, hw, [2]float32{1, 0})
+				continue
+			}
+			b.line = pts
+			src := pts
+			if closed {
+				brk := -1
+				for k, pt := range pts {
+					if farOut(pt) {
+						brk = k
+						break
+					}
+				}
+				if brk < 0 {
+					b.line = strokeLine(z, pts, true, f, hw, [2]float32{1, 0})
+					continue
+				}
+				b.unroll = append(append(b.unroll[:0], pts[brk:]...), pts[:brk+1]...)
+				src = b.unroll
+			}
+			for k := 0; k < len(src)-1; {
+				if !segNear(src[k], src[k+1]) {
+					k++
+					continue
+				}
+				start := k
+				for start > 0 && !farOut(src[start]) {
+					start--
+				}
+				end := k + 1
+				for end < len(src)-1 && (!farOut(src[end]) || segNear(src[end], src[end+1])) {
+					end++
+				}
+				sub := append(b.sub[:0], src[start:end+1]...)
+				b.sub = strokeLine(z, sub, false, f, hw, [2]float32{1, 0})
+				k = end
+			}
 			continue
 		}
 		b.line = pts
@@ -1290,8 +1527,13 @@ func strokeLine(z *vec.Rasterizer, pts [][2]float32, closed bool, f *flatPath, h
 func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, end int) {
 	n := len(pts)
 	invArcStep := 0.0
+	cosArcStep := float32(2) // > 1 disables fast path when not RoundJoin
 	if f.join == RoundJoin || (end >= 0 && f.cap == RoundCap) {
-		invArcStep = 1 / (2 * math.Acos(max(1-0.02/float64(hw), -1)))
+		arcStep := 2 * math.Acos(max(1-0.02/float64(hw), -1))
+		invArcStep = 1 / arcStep
+		if f.join == RoundJoin && arcStep < math.Pi {
+			cosArcStep = float32(math.Cos(arcStep)) + 1e-5
+		}
 	}
 	normal := func(k int) (float32, float32, float32, float32) {
 		a, b := pts[k], pts[(k+1)%n]
@@ -1326,6 +1568,10 @@ func offsetLoop(z *vec.Rasterizer, pts [][2]float32, hw float32, f *flatPath, en
 		case cross < 0 || dot < 0:
 			switch {
 			case f.join == RoundJoin:
+				if cross < 0 && dot >= cosArcStep {
+					z.LineTo(b[0]+mx, b[1]+my)
+					break
+				}
 				turn := math.Atan2(float64(cross), float64(dot))
 				if cross == 0 {
 					turn = -math.Pi

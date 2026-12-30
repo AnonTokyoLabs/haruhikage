@@ -1308,6 +1308,76 @@ func TestCullDoesNotPlanSpriteOnlyScenes(t *testing.T) {
 	}
 }
 
+func TestCullSkipsOp0BackgroundAndTrailingNonOccluders(t *testing.T) {
+	// Op 0 fullscreen opaque background followed only by transformed strokes
+	// cannot occlude anything and must skip planCull allocation/work completely,
+	// while preserving opaque-core splitting in addFill.
+	ops := make([]scene.Op, 0, 128)
+	ops = append(ops, scene.Op{
+		Kind: scene.OpFill, Rect: scene.Rect{W: 1920, H: 1080},
+		Color: scene.Color{R: 250, G: 245, B: 235, A: 255},
+	})
+	rot := scene.Affine{Set: true, A: 0.8, B: 0.6, C: -0.6, D: 0.8, X: 100, Y: 100}
+	for i := range 100 {
+		ops = append(ops, scene.Op{
+			Kind: scene.OpFill, Rect: scene.Rect{X: float32(i * 4), Y: 50, W: 40, H: 4},
+			Color: scene.Color{R: 200, G: 40, B: 40, A: 255}, Transform: rot,
+		})
+	}
+	// Tiny rounded dots/capsules whose shadowCore is empty must also not
+	// trigger full planCull allocation or bounds scans.
+	ops = append(ops, scene.Op{
+		Kind: scene.OpFill, Rect: scene.Rect{X: 300, Y: 300, W: 4, H: 4},
+		Radii: [4]float32{2, 2, 2, 2}, Color: scene.Color{R: 255, G: 0, B: 0, A: 255},
+	})
+	s := &scene.Scene{Width: 1920, Height: 1080, Ops: ops}
+	var b, whole Builder
+	b.Opaque, whole.Opaque = true, true
+	whole.NoCull = true
+	b.Build(s, nil)
+	whole.Build(s, nil)
+	if b.Culled != 0 || cap(b.plan) != 0 {
+		t.Fatalf("op0-only background: culled=%d planCap=%d, want 0 and 0", b.Culled, cap(b.plan))
+	}
+	if b.OpaqueCores != whole.OpaqueCores || len(b.Instances) != len(whole.Instances) {
+		t.Fatalf("op0-only background: cores=%d/%d inst=%d/%d", b.OpaqueCores, whole.OpaqueCores, len(b.Instances), len(whole.Instances))
+	}
+
+	// An occluder at Op 1 followed by trailing transformed fills must still cull
+	// Op 0 and stay consistent with Replay/tryPatch when trailing ops change.
+	ops2 := make([]scene.Op, 0, len(ops)+1)
+	ops2 = append(ops2, ops[0])
+	ops2 = append(ops2, scene.Op{
+		Kind: scene.OpFill, Rect: scene.Rect{W: 1920, H: 1080},
+		Color: scene.Color{R: 20, G: 30, B: 40, A: 255},
+	})
+	ops2 = append(ops2, ops[1:]...)
+	s2 := &scene.Scene{Width: 1920, Height: 1080, Ops: ops2}
+	var d scene.Differ
+	rb := Builder{Differ: &d, Classes: true, Opaque: true}
+	for step := range 3 {
+		if step == 1 {
+			s2.Ops[len(s2.Ops)-1].Color.B ^= 0x33
+		} else if step == 2 {
+			// Turn a trailing op into a new occluder: must bail out of tryPatch and cull Op 1 too.
+			s2.Ops[len(s2.Ops)-1] = scene.Op{
+				Kind: scene.OpFill, Rect: scene.Rect{W: 1920, H: 1080},
+				Color: scene.Color{R: 1, G: 2, B: 3, A: 255},
+			}
+		}
+		d.Diff(s2)
+		rb.Build(s2, nil)
+		d.Remember(s2)
+		wantCulled := 1
+		if step == 2 {
+			wantCulled = len(s2.Ops) - 1
+		}
+		if rb.Culled != wantCulled {
+			t.Fatalf("step %d: culled=%d, want %d", step, rb.Culled, wantCulled)
+		}
+	}
+}
+
 // A shader's effect draws with its wide uniforms for a wide gamut, and
 // with its own otherwise.
 func TestShaderWideUniforms(t *testing.T) {

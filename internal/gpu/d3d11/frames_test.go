@@ -142,3 +142,24 @@ func TestFramesPipelined(t *testing.T) {
 		t.Fatalf("step %d Pixels: %d bytes differ", steps-1, differing(got, want[steps-1]))
 	}
 }
+
+func TestFramesDrawTargetDoesNotEnableDeadReplayDiffer(t *testing.T) {
+	s := gputest.NewChanging(1).Scene()
+	f, err := NewFrames(s.Width, s.Height)
+	if err != nil {
+		t.Skipf("d3d11 offscreen unavailable: %v", err)
+	}
+	defer f.Release()
+	tex, rtv, err := f.CreateTarget(s.Width, s.Height)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ReleaseCOM(&tex)
+	defer ReleaseCOM(&rtv)
+	if err := f.DrawTarget(s, rtv); err != nil {
+		t.Fatal(err)
+	}
+	if f.r.b.Differ != nil {
+		t.Fatal("offscreen Frames.DrawTarget enabled Builder.Differ without calling Differ.Diff/Remember")
+	}
+}

@@ -1244,6 +1244,13 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 		return false, err
 	}
 	r.drawing = r.rtv
+	if r.ctx1 != 0 {
+		// The frames' builder replays what did not change since the last
+		// frame, as the Differ finds it (gpu.Builder.Differ).
+		r.b.Differ = &r.diff
+	} else {
+		r.b.Differ = nil
+	}
 	built, err := r.buildScene(s, &r.b)
 	if err != nil {
 		return false, err
@@ -1384,11 +1391,6 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error 
 // buildScene builds the instances of s with b, with the textures they
 // read, for the render target r.drawing, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
-	if b == &r.b {
-		// The frames' builder replays what did not change since the last
-		// frame, as the Differ finds it (gpu.Builder.Differ).
-		b.Differ = &r.diff
-	}
 	if r.built.image == nil {
 		r.built.image, r.built.chroma, r.built.blurred = r.imageView, r.chromaView, r.blurImage
 		r.built.renderClipMask, r.built.touchClipMask = r.renderClipMask, r.touchClipMask

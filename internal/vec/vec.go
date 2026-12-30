@@ -405,8 +405,7 @@ func (z *Rasterizer) Mask(dst []byte, stride int) {
 		x := 0
 		for x+3 < n {
 			off := uintptr(x) * 4
-			if *(*uint32)(unsafe.Add(accP, off))|*(*uint32)(unsafe.Add(accP, off+4))|
-				*(*uint32)(unsafe.Add(accP, off+8))|*(*uint32)(unsafe.Add(accP, off+12)) == 0 {
+			if *(*uint64)(unsafe.Add(accP, off))|*(*uint64)(unsafe.Add(accP, off+8)) == 0 {
 				v32 := uint32(cur) * 0x01010101
 				binary.LittleEndian.PutUint32(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 4), v32)
 				x += 4
@@ -414,10 +413,8 @@ func (z *Rasterizer) Mask(dst []byte, stride int) {
 					v64 := uint64(v32) | uint64(v32)<<32
 					for x+7 < n {
 						o8 := uintptr(x) * 4
-						if (*(*uint32)(unsafe.Add(accP, o8))|*(*uint32)(unsafe.Add(accP, o8+4))|
-							*(*uint32)(unsafe.Add(accP, o8+8))|*(*uint32)(unsafe.Add(accP, o8+12)))|
-							(*(*uint32)(unsafe.Add(accP, o8+16))|*(*uint32)(unsafe.Add(accP, o8+20))|
-								*(*uint32)(unsafe.Add(accP, o8+24))|*(*uint32)(unsafe.Add(accP, o8+28))) != 0 {
+						if (*(*uint64)(unsafe.Add(accP, o8))|*(*uint64)(unsafe.Add(accP, o8+8)))|
+							(*(*uint64)(unsafe.Add(accP, o8+16))|*(*uint64)(unsafe.Add(accP, o8+24))) != 0 {
 							break
 						}
 						binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 8), v64)

@@ -440,3 +440,45 @@ func TestOwnedAtlasWithTallNarrowMasks(t *testing.T) {
 		}
 	}
 }
+
+func TestAtlasChangesKeepsZonesSeparate(t *testing.T) {
+	a := NewAtlas(1, 2048, 2048)
+	ver := a.Version()
+	pix := make([]byte, 32*32)
+	for i := range 20 {
+		x, y, ok := a.Alloc(32, 32)
+		if !ok {
+			t.Fatalf("lasting alloc %d failed", i)
+		}
+		a.Put(x, y, 32, 32, pix, 32)
+		tx, ty, ok := a.AllocTransient(32, 32)
+		if !ok {
+			t.Fatalf("transient alloc %d failed", i)
+		}
+		a.Put(tx, ty, 32, 32, pix, 32)
+	}
+	rects, full := a.Changes(a.Generation(), ver)
+	if full {
+		t.Fatal("expected incremental rects, got full upload")
+	}
+	for _, r := range rects {
+		if r.Min.Y < a.bottom && r.Max.Y > a.top {
+			t.Fatalf("dirty rect %v spans empty gap between bottom=%d and top=%d", r, a.bottom, a.top)
+		}
+	}
+}
+
+func TestCanPackChecksTransientFirstOrder(t *testing.T) {
+	// Two transient masks open shelves from the top down: 200->216 and 160->168
+	// (384 rows used from the bottom), leaving 128 rows for lasting in a 512-tall
+	// atlas. A 260x160 lasting bitmap fails if transient runs first, even though
+	// lasting-first would fit via sub-shelf splitting.
+	lasting := []image.Point{{260, 160}}
+	transient := []image.Point{{300, 200}, {300, 160}}
+	if CanPack(512, 512, nil, lasting, transient) {
+		t.Error("CanPack accepted 512x512 where transient-first draw order leaves no room for lasting")
+	}
+	if !CanPack(1024, 1024, nil, lasting, transient) {
+		t.Error("CanPack rejected 1024x1024 that fits both draw orders")
+	}
+}

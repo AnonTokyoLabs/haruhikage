@@ -446,6 +446,7 @@ func (f *Frames) drawSceneInto(s *scene.Scene, rtv uintptr) error {
 	if err := r.drawCanvases(s); err != nil {
 		return err
 	}
+	r.b.Differ = nil
 	return r.drawScene(s, &r.b, rtv)
 }
 

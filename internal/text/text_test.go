@@ -1152,6 +1152,38 @@ func TestMakeRoomTrialPacksShelfWaste(t *testing.T) {
 		}
 		s.EndFrame()
 	})
+
+	t.Run("secondMakeRoomAtMaxSizeEvictsRecent", func(t *testing.T) {
+		s := newSystem()
+		s.MaskAtlas = scene.NewAtlas(1, scene.MaxAtlasSize, scene.MaxAtlasSize)
+		s.BeginFrame()
+		for id := uint32(1); id <= 4; id++ {
+			x, y, ok := s.MaskAtlas.Alloc(64, 64)
+			if !ok {
+				t.Fatalf("recent glyph %d did not fit", id)
+			}
+			s.glyphs[glyphKey{id: id}] = &atlasEntry{
+				OK: true, X: uint16(x), Y: uint16(y), W: 64, H: 64,
+				used: s.frame,
+			}
+		}
+		s.EndFrame()
+		// Next frame: first MakeRoom keeps recent glyphs (plenty of room in 4096×4096),
+		// but a second MakeRoom in the same frame (grow=true at MaxAtlasSize) must
+		// evict stale recent entries instead of repeating an identical repack.
+		s.BeginFrame()
+		s.leftOut(false, 64, 64)
+		s.MakeRoom()
+		if len(s.glyphs) != 4 {
+			t.Fatalf("first MakeRoom kept %d recent glyphs, want 4", len(s.glyphs))
+		}
+		s.leftOut(false, 64, 64)
+		s.MakeRoom()
+		if len(s.glyphs) != 0 {
+			t.Fatalf("second MakeRoom at MaxAtlasSize kept %d stale recent glyphs, want 0", len(s.glyphs))
+		}
+		s.EndFrame()
+	})
 }
 
 func TestRightToLeft(t *testing.T) {

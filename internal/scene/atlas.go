@@ -74,16 +74,49 @@ func (a *Atlas) Changes(gen, version uint64) (rects []image.Rectangle, full bool
 	if len(a.log) == 0 || a.log[0].version > version+1 {
 		return nil, true
 	}
-	var union image.Rectangle
+	var lastingUnion, transientUnion image.Rectangle
 	for _, c := range a.log {
 		if c.version > version {
-			rects = append(rects, c.r)
-			union = union.Union(c.r)
+			r := c.r
+			if r.Max.Y <= a.bottom {
+				lastingUnion = lastingUnion.Union(r)
+			} else {
+				transientUnion = transientUnion.Union(r)
+			}
+			// Coalesce adjacent/overlapping rects (e.g. glyphs packed on the same
+			// shelf) when the bounding union adds negligible wasted bytes, reducing
+			// per-rect GPU UpdateSubresource driver overhead.
+			merged := false
+			for i := len(rects) - 1; i >= 0 && i >= len(rects)-4; i-- {
+				prev := rects[i]
+				if (prev.Max.Y <= a.bottom) != (r.Max.Y <= a.bottom) {
+					continue
+				}
+				u := prev.Union(r)
+				waste := u.Dx()*u.Dy() - prev.Dx()*prev.Dy() - r.Dx()*r.Dy()
+				if waste <= 4096 {
+					rects[i] = u
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				rects = append(rects, r)
+			}
 		}
 	}
-	// Many small uploads cost more than one larger one.
-	if len(rects) > 32 {
-		return []image.Rectangle{union}, false
+	// Many small uploads cost more than one larger one, but keep the lasting
+	// (top) and transient (bottom) zones separate so the untouched gap between
+	// them is not uploaded.
+	if len(rects) > 16 {
+		rects = rects[:0]
+		if !lastingUnion.Empty() {
+			rects = append(rects, lastingUnion)
+		}
+		if !transientUnion.Empty() {
+			rects = append(rects, transientUnion)
+		}
+		return rects, false
 	}
 	return rects, false
 }
@@ -115,9 +148,15 @@ func (a *Atlas) alloc(shelves *[]shelf, up bool, w, h int) (x, y int, ok bool) {
 	}
 	// Tall narrow bitmaps (such as thin vertical rules) share an existing
 	// taller shelf rather than opening another full-width shelf of their own.
+	// Single-frame transient shelves (up) also accept up to 2x shelf height so
+	// variable-height animated path tiles pack onto fewer shelves instead of
+	// fragmenting vertical space and widening dirty upload bounds.
 	maxH := ph + ph/4 + 2
+	if up && ph*2 > maxH {
+		maxH = ph * 2
+	}
 	if ph >= 32 && pw*4 <= ph {
-		maxH = ph * 4
+		maxH = max(maxH, ph*4)
 	}
 	best := -1
 	for i, s := range *shelves {
@@ -225,6 +264,38 @@ func CanPack(w, h int, kept, lasting, transient []image.Point) bool {
 				}
 			}
 		}
+	}
+	pack := func(base Atlas, firstTransient bool) bool {
+		if len(base.shelves) > 0 {
+			base.shelves = slices.Clone(base.shelves)
+		}
+		if firstTransient {
+			for _, r := range transient {
+				if _, _, ok := base.AllocTransient(r.X, r.Y); !ok {
+					return false
+				}
+			}
+			for _, r := range lasting {
+				if _, _, ok := base.Alloc(r.X, r.Y); !ok {
+					return false
+				}
+			}
+			return true
+		}
+		for _, r := range lasting {
+			if _, _, ok := base.Alloc(r.X, r.Y); !ok {
+				return false
+			}
+		}
+		for _, r := range transient {
+			if _, _, ok := base.AllocTransient(r.X, r.Y); !ok {
+				return false
+			}
+		}
+		return true
+	}
+	if len(lasting) > 0 && len(transient) > 0 {
+		return pack(plan, false) && pack(plan, true)
 	}
 	for _, r := range lasting {
 		if _, _, ok := plan.Alloc(r.X, r.Y); !ok {
