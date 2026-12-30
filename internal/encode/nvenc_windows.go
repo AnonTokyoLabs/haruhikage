@@ -60,6 +60,7 @@ const (
 	nvencEntropyCABAC      = 1
 	nvencMultiPassDisabled = 0
 	nvencRingSize          = 8
+	nvencWriteRing         = 32
 )
 
 var (
@@ -483,12 +484,20 @@ type nvencSink struct {
 	flight  []int // FIFO queue of in-flight slot indices awaiting lock+write
 	frameNo uint32
 
-	// Lightweight ffmpeg -c:v copy muxer receiving only compressed Annex-B packets.
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	w     *bufio.Writer
-	errs  bytes.Buffer
-	sound string
+	// Lightweight ffmpeg -c:v copy muxer receiving only compressed Annex-B packets
+	// via a dedicated background writer goroutine so pipe writes never stall render/NVENC.
+	cmd         *exec.Cmd
+	in          io.WriteCloser
+	w           *bufio.Writer
+	errs        bytes.Buffer
+	sound       string
+	freeCh      chan []byte
+	writeCh     chan []byte
+	stopCh      chan struct{}
+	writerDone  chan struct{}
+	writeErr    error
+	writeClosed bool
+	aborted     bool
 }
 
 func nvencPresetGUID() guid {
@@ -708,7 +717,60 @@ func (s *nvencSink) open(ffmpegPath string) error {
 	// 5. Launch lightweight ffmpeg -c:v copy muxer receiving ONLY compressed Annex-B bitstream.
 	var err error
 	s.cmd, s.in, s.w, s.sound, err = startBitstreamMuxer(s.spec, ffmpegPath, &s.errs)
-	return err
+	if err != nil {
+		return err
+	}
+	s.freeCh = make(chan []byte, nvencWriteRing)
+	for range nvencWriteRing {
+		s.freeCh <- nil
+	}
+	s.writeCh = make(chan []byte, nvencWriteRing)
+	s.stopCh = make(chan struct{})
+	s.writerDone = make(chan struct{})
+	go s.runWriter()
+	return nil
+}
+
+func (s *nvencSink) runWriter() {
+	defer close(s.writerDone)
+	var writeErr error
+loop:
+	for {
+		select {
+		case <-s.stopCh:
+			break loop
+		case buf, ok := <-s.writeCh:
+			if !ok {
+				break loop
+			}
+			if writeErr == nil && len(buf) > 0 {
+				if _, err := s.w.Write(buf); err != nil {
+					writeErr = err
+				}
+			}
+			select {
+			case s.freeCh <- buf[:0]:
+			default:
+			}
+			if writeErr != nil {
+				break loop
+			}
+		}
+	}
+	if writeErr == nil {
+		select {
+		case <-s.stopCh:
+		default:
+			writeErr = s.w.Flush()
+		}
+	}
+	_ = s.in.Close()
+	waitErr := s.cmd.Wait()
+	if writeErr != nil {
+		s.writeErr = writeErr
+	} else if waitErr != nil {
+		s.writeErr = waitErr
+	}
 }
 
 func (s *nvencSink) submitNextSlot(fill func(slot *nvencSlot) error) error {
@@ -829,15 +891,36 @@ func (s *nvencSink) drainOne() error {
 		return fmt.Errorf("haruhikage: nvenc: LockBitstream failed (status=%d)", st)
 	}
 
+	var buf []byte
 	var writeErr error
 	if lock.BitstreamSizeInBytes > 0 && lock.BitstreamBufferPtr != 0 {
-		pkt := unsafe.Slice((*byte)(cptr(lock.BitstreamBufferPtr)), lock.BitstreamSizeInBytes)
-		_, writeErr = s.w.Write(pkt)
+		select {
+		case buf = <-s.freeCh:
+			n := int(lock.BitstreamSizeInBytes)
+			if cap(buf) < n {
+				buf = make([]byte, n)
+			} else {
+				buf = buf[:n]
+			}
+			copy(buf, unsafe.Slice((*byte)(cptr(lock.BitstreamBufferPtr)), n))
+		case <-s.writerDone:
+			writeErr = s.writeErr
+			if writeErr == nil {
+				writeErr = errors.New("muxer stopped unexpectedly")
+			}
+		}
 	}
 	syscall.SyscallN(nvencFuncs.NvEncUnlockBitstream, s.encoder, slot.bs)
 	s.unmapSlot(slot)
 	if writeErr != nil {
 		return s.muxFailed(writeErr)
+	}
+	if len(buf) > 0 {
+		select {
+		case s.writeCh <- buf:
+		case <-s.writerDone:
+			return s.muxFailed(s.writeErr)
+		}
 	}
 	return nil
 }
@@ -871,14 +954,12 @@ func (s *nvencSink) Frame(int, []byte) error {
 }
 
 func (s *nvencSink) muxFailed(err error) error {
-	if s.in != nil {
-		s.in.Close()
-	}
-	if s.cmd != nil {
-		s.cmd.Wait()
-	}
+	s.stopWriterAbort()
 	if msg := strings.TrimSpace(s.errs.String()); msg != "" {
 		return errors.New("haruhikage: nvenc muxer: " + msg)
+	}
+	if err == nil {
+		return errors.New("haruhikage: nvenc muxer: writer stopped unexpectedly")
 	}
 	return fmt.Errorf("haruhikage: nvenc muxer: %w", err)
 }
@@ -887,37 +968,53 @@ func (s *nvencSink) Close() error {
 	defer s.releaseNVEnc()
 	defer s.removeSound()
 	if err := s.Flush(); err != nil {
+		s.stopWriterAbort()
 		return err
 	}
-	if s.w != nil {
-		if err := s.w.Flush(); err != nil {
-			return s.muxFailed(err)
+	if s.writerDone != nil {
+		if !s.writeClosed {
+			s.writeClosed = true
+			close(s.writeCh)
 		}
-	}
-	if s.in != nil {
-		s.in.Close()
-		s.in = nil
-	}
-	if s.cmd != nil {
-		if err := s.cmd.Wait(); err != nil {
-			return s.muxFailed(err)
+		<-s.writerDone
+		if s.writeErr != nil {
+			return s.muxFailed(s.writeErr)
 		}
-		s.cmd = nil
 	}
 	return nil
 }
 
-func (s *nvencSink) Abort() {
-	s.releaseNVEnc()
+func (s *nvencSink) stopWriterAbort() {
+	if s.writerDone != nil {
+		select {
+		case <-s.writerDone:
+			return
+		default:
+		}
+		if !s.aborted {
+			s.aborted = true
+			close(s.stopCh)
+			if s.cmd != nil && s.cmd.Process != nil {
+				_ = s.cmd.Process.Kill()
+			}
+		}
+		<-s.writerDone
+		return
+	}
 	if s.in != nil {
-		s.in.Close()
+		_ = s.in.Close()
 		s.in = nil
 	}
 	if s.cmd != nil && s.cmd.Process != nil {
-		s.cmd.Process.Kill()
-		s.cmd.Wait()
+		_ = s.cmd.Process.Kill()
+		_ = s.cmd.Wait()
 		s.cmd = nil
 	}
+}
+
+func (s *nvencSink) Abort() {
+	s.releaseNVEnc()
+	s.stopWriterAbort()
 	s.removeSound()
 }
 

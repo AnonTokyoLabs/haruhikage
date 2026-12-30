@@ -450,9 +450,9 @@ func (f *Frames) drawSceneInto(s *scene.Scene, rtv uintptr) error {
 }
 
 // DrawTarget draws s directly into the caller's render target view rtv on the
-// GPU without touching a swap chain or staging texture, unbinds the render
-// target so an external GPU encoder can safely read the backing texture, and
-// flushes the immediate context.
+// GPU without touching a swap chain or staging texture, and unbinds the render
+// target so an external GPU encoder sharing the same ID3D11Device can safely
+// read the backing texture without a redundant per-frame immediate context flush.
 func (f *Frames) DrawTarget(s *scene.Scene, rtv uintptr) error {
 	if err := f.drawSceneInto(s, rtv); err != nil {
 		return err
@@ -461,7 +461,6 @@ func (f *Frames) DrawTarget(s *scene.Scene, rtv uintptr) error {
 	var noRTV uintptr
 	call(r.ctx, ctxOMSetRenderTargets, 0, uintptr(unsafe.Pointer(&noRTV)), 0)
 	r.sweepIfDue()
-	call(r.ctx, ctxFlush)
 	return nil
 }
 

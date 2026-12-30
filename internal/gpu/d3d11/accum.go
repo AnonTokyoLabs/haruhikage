@@ -188,6 +188,5 @@ func (f *Frames) ResolveAccumTarget(n int, rtv uintptr) error {
 		return err
 	}
 	f.r.sweepIfDue()
-	call(f.r.ctx, ctxFlush)
 	return nil
 }
