@@ -181,7 +181,7 @@ func (s *Sound) WriteWAV(w io.Writer) error {
 	if !ok {
 		return errors.New("audio: a WAV file holds less than 4 GB of samples")
 	}
-	if err := writeAll(w, s.wavHeader(data)); err != nil {
+	if err := writeAll(w, wavHeaderBytes(s.rate, s.channels, data)); err != nil {
 		return err
 	}
 	samples := s.samples[:frames*s.channels]
@@ -191,6 +191,34 @@ func (s *Sound) WriteWAV(w io.Writer) error {
 		buf = buf[:0]
 		for _, v := range samples[i:min(i+chunk, len(samples))] {
 			buf = binary.LittleEndian.AppendUint16(buf, pcm16(v))
+		}
+		if err := writeAll(w, buf); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteWAVInt16 writes interleaved signed 16-bit PCM samples as a standard RIFF WAV stream.
+func WriteWAVInt16(w io.Writer, rate, channels int, pcm []int16) error {
+	if channels < 1 || rate <= 0 {
+		return errors.New("audio: WriteWAVInt16 requires positive rate and channels")
+	}
+	frames := len(pcm) / channels
+	data, ok := wavData(frames, channels)
+	if !ok {
+		return errors.New("audio: a WAV file holds less than 4 GB of samples")
+	}
+	if err := writeAll(w, wavHeaderBytes(rate, channels, data)); err != nil {
+		return err
+	}
+	samples := pcm[:frames*channels]
+	const chunk = 4096
+	buf := make([]byte, 0, chunk*2)
+	for i := 0; i < len(samples); i += chunk {
+		buf = buf[:0]
+		for _, v := range samples[i:min(i+chunk, len(samples))] {
+			buf = binary.LittleEndian.AppendUint16(buf, uint16(v))
 		}
 		if err := writeAll(w, buf); err != nil {
 			return err
@@ -209,21 +237,21 @@ func wavData(frames, channels int) (uint32, bool) {
 	return uint32(n), true
 }
 
-// wavHeader returns the header of a WAV file of data bytes of 16-bit PCM.
-func (s *Sound) wavHeader(data uint32) []byte {
+// wavHeaderBytes returns the header of a WAV file of data bytes of 16-bit PCM.
+func wavHeaderBytes(rate, channels int, data uint32) []byte {
 	h := make([]byte, wavHeaderSize)
 	le := binary.LittleEndian
 	copy(h, "RIFF")
 	le.PutUint32(h[4:], wavHeaderSize-8+data)
 	copy(h[8:], "WAVE")
 	copy(h[12:], "fmt ")
-	le.PutUint32(h[16:], 16)                          // the fmt chunk's size
-	le.PutUint16(h[20:], 1)                           // PCM
-	le.PutUint16(h[22:], uint16(s.channels))          // channels
-	le.PutUint32(h[24:], uint32(s.rate))              // samples a second
-	le.PutUint32(h[28:], uint32(s.rate*s.channels*2)) // bytes a second
-	le.PutUint16(h[32:], uint16(s.channels*2))        // bytes a frame
-	le.PutUint16(h[34:], 16)                          // bits a sample
+	le.PutUint32(h[16:], 16)                       // the fmt chunk's size
+	le.PutUint16(h[20:], 1)                        // PCM
+	le.PutUint16(h[22:], uint16(channels))         // channels
+	le.PutUint32(h[24:], uint32(rate))             // samples a second
+	le.PutUint32(h[28:], uint32(rate*channels*2))  // bytes a second
+	le.PutUint16(h[32:], uint16(channels*2))       // bytes a frame
+	le.PutUint16(h[34:], 16)                       // bits a sample
 	copy(h[36:], "data")
 	le.PutUint32(h[40:], data) // the data chunk's size
 	return h

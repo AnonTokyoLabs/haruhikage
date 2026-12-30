@@ -8,6 +8,7 @@ import (
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"github.com/AnonTokyoLabs/haruhikage/internal/text"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // TextShadowSpec describes a text drop shadow for MorphText.
@@ -44,14 +45,14 @@ type morphCluster struct {
 // Painter.MorphText can smoothly animate matching characters from their old
 // positions/sizes/colors to their new layout.
 type TextMorph struct {
-	from   []morphGlyph
-	cur    *text.Layout
-	curC   []morphCluster
-	curAt  []int32
-	pairs  []int32
-	taken  []bool
-	lcs    []int32
-	Oklab  bool
+	from  []morphGlyph
+	cur   *text.Layout
+	curC  []morphCluster
+	curAt []int32
+	pairs []int32
+	taken []bool
+	lcs   []int32
+	Oklab bool
 }
 
 // Capture snapshots the glyphs of l laid out at box-local (ox, oy) in color c.
@@ -359,7 +360,7 @@ func (p *Painter) MorphText(m *TextMorph, l *TextLayout, bx, by, le, te, k float
 
 // RollText paints a numeric rolling text transition (SwiftUI numericText style)
 // from old to cur at (x, y) clipped to box with progress v in [0, 1].
-func (p *Painter) RollText(old, cur *TextLayout, oldText, newText string, x, y, v float32, box Rect, c Color) {
+func (p *Painter) RollText(old, cur *TextLayout, oldText, newText string, x, y, v float32, box geom.Rect, c Color) {
 	if old == nil || cur == nil || old.l == nil || cur.l == nil {
 		p.Text(cur, x, y, c)
 		return

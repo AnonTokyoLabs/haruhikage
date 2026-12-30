@@ -12,6 +12,7 @@ import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"github.com/AnonTokyoLabs/haruhikage/internal/svg"
 	"github.com/AnonTokyoLabs/haruhikage/internal/text"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // continuousCorners curves rounded corners continuously on macOS.
@@ -138,7 +139,7 @@ func (rt *paintRuntime) buildScene(dst *scene.Scene, pw, ph int, scale float32, 
 			s:       dst,
 			scale:   scale,
 			opacity: 1,
-			clip:    Rect{W: float32(pw) / scale, H: float32(ph) / scale},
+			clip:    geom.Rect{W: float32(pw) / scale, H: float32(ph) / scale},
 		}
 		if draw != nil {
 			draw(p)
@@ -160,7 +161,7 @@ type Painter struct {
 	scale   float32
 	opacity float32
 	opaque  bool
-	clip    Rect
+	clip    geom.Rect
 	xf      scene.Affine
 
 	pathPaint    Gradient
@@ -178,7 +179,7 @@ func (p *Painter) Size() (w, h float32) {
 func (p *Painter) Scale() float32 { return p.scale }
 
 // Visible returns the current visible clip bounds in local DIPs.
-func (p *Painter) Visible() Rect { return p.clip }
+func (p *Painter) Visible() geom.Rect { return p.clip }
 
 // Accelerated reports whether this render session draws on a hardware GPU.
 func (p *Painter) Accelerated() bool { return p.rt != nil && p.rt.accelerated }
@@ -247,7 +248,7 @@ func (p *Painter) added(op *scene.Op) {
 	}
 }
 
-func (p *Painter) snap(r Rect) scene.Rect {
+func (p *Painter) snap(r geom.Rect) scene.Rect {
 	s := p.scale
 	x0, y0 := round(r.X*s), round(r.Y*s)
 	x1, y1 := round((r.X+r.W)*s), round((r.Y+r.H)*s)
@@ -299,16 +300,16 @@ func (p *Painter) addWide(w scene.WideColors) uint16 {
 }
 
 // Fill paints rectangle r in c with uniform corner radius.
-func (p *Painter) Fill(r Rect, c Color, radius float32) {
+func (p *Painter) Fill(r geom.Rect, c Color, radius float32) {
 	p.fillRadii(r, p.radii(radius), c, 0, Color{})
 }
 
 // FillRadii paints rectangle r in c with individual corner radii (TL, TR, BR, BL) in DIPs.
-func (p *Painter) FillRadii(r Rect, c Color, radii [4]float32) {
+func (p *Painter) FillRadii(r geom.Rect, c Color, radii [4]float32) {
 	p.fillRadii(r, p.pixelRadii(radii), c, 0, Color{})
 }
 
-func (p *Painter) fillRadii(r Rect, radii [4]float32, bg Color, bw float32, bc Color) {
+func (p *Painter) fillRadii(r geom.Rect, radii [4]float32, bg Color, bw float32, bc Color) {
 	op := p.newOp()
 	op.Kind, op.Rect, op.Radii, op.Continuous, op.Color = scene.OpFill, p.snap(r), radii, continuousCorners, sceneColor(bg)
 	if bw > 0 && bc.A > 0 {
@@ -324,7 +325,7 @@ func (p *Painter) fillRadii(r Rect, radii [4]float32, bg Color, bw float32, bc C
 // FillStyled paints r with individual corner radii, background bg, per-side
 // borders (top, right, bottom, left), border color bc, and optional dashed style
 // in a single scene op.
-func (p *Painter) FillStyled(r Rect, radii [4]float32, bg Color, borders [4]float32, bc Color, dashed bool) {
+func (p *Painter) FillStyled(r geom.Rect, radii [4]float32, bg Color, borders [4]float32, bc Color, dashed bool) {
 	pr := p.pixelRadii(radii)
 	var bw [4]float32
 	for i, w := range borders {
@@ -348,12 +349,12 @@ func (p *Painter) FillStyled(r Rect, radii [4]float32, bg Color, borders [4]floa
 }
 
 // Border paints an inset border around r of width DIPs and corner radius.
-func (p *Painter) Border(r Rect, c Color, width, radius float32) {
+func (p *Painter) Border(r geom.Rect, c Color, width, radius float32) {
 	p.fillRadii(r, p.radii(radius), Transparent, width, c)
 }
 
 // BorderSides paints per-side borders (top, right, bottom, left) with individual corner radii.
-func (p *Painter) BorderSides(r Rect, c Color, widths, radii [4]float32, dashed bool) {
+func (p *Painter) BorderSides(r geom.Rect, c Color, widths, radii [4]float32, dashed bool) {
 	if c.A == 0 {
 		return
 	}
@@ -379,7 +380,7 @@ func (p *Painter) BorderSides(r Rect, c Color, widths, radii [4]float32, dashed 
 }
 
 // StrokeDashed paints a dashed rounded-rectangle outline inside r.
-func (p *Painter) StrokeDashed(r Rect, c Color, radius, width float32) {
+func (p *Painter) StrokeDashed(r geom.Rect, c Color, radius, width float32) {
 	if width <= 0 || c.A == 0 {
 		return
 	}
@@ -397,17 +398,17 @@ func (p *Painter) StrokeDashed(r Rect, c Color, radius, width float32) {
 }
 
 // Shadow paints a CSS-style drop shadow cast outside r.
-func (p *Painter) Shadow(r Rect, radius, x, y, blur, spread float32, c Color) {
+func (p *Painter) Shadow(r geom.Rect, radius, x, y, blur, spread float32, c Color) {
 	p.ShadowRadii(r, [4]float32{radius, radius, radius, radius}, x, y, blur, spread, c)
 }
 
 // ShadowRadii paints a CSS-style drop shadow cast outside r with per-corner radii.
-func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float32, c Color) {
+func (p *Painter) ShadowRadii(r geom.Rect, radii [4]float32, x, y, blur, spread float32, c Color) {
 	if c.A == 0 || blur <= 0 && spread <= 0 && x == 0 && y == 0 {
 		return
 	}
 	pr := p.pixelRadii(radii)
-	sr := Rect{r.X + x - spread, r.Y + y - spread, r.W + 2*spread, r.H + 2*spread}
+	sr := geom.Rect{r.X + x - spread, r.Y + y - spread, r.W + 2*spread, r.H + 2*spread}
 	grownPR := pr
 	if spread != 0 {
 		grown := radii
@@ -426,13 +427,13 @@ func (p *Painter) ShadowRadii(r Rect, radii [4]float32, x, y, blur, spread float
 }
 
 // InsetShadow paints a CSS-style inner shadow inside r.
-func (p *Painter) InsetShadow(r Rect, radius, x, y, blur, spread float32, c Color) {
+func (p *Painter) InsetShadow(r geom.Rect, radius, x, y, blur, spread float32, c Color) {
 	p.InsetShadowRadii(r, [4]float32{radius, radius, radius, radius}, [4]float32{}, x, y, blur, spread, c)
 }
 
 // InsetShadowRadii paints a CSS-style inner shadow inside r with per-corner radii
 // and optional border widths (top, right, bottom, left).
-func (p *Painter) InsetShadowRadii(r Rect, radii, borders [4]float32, x, y, blur, spread float32, c Color) {
+func (p *Painter) InsetShadowRadii(r geom.Rect, radii, borders [4]float32, x, y, blur, spread float32, c Color) {
 	if c.A == 0 {
 		return
 	}
@@ -480,7 +481,7 @@ func (p *Painter) InsetShadowRadii(r Rect, radii, borders [4]float32, x, y, blur
 
 // Line paints an axis-aligned line from (x0, y0) to (x1, y1) of width DIPs.
 func (p *Painter) Line(x0, y0, x1, y1, width float32, c Color) {
-	r := Rect{min(x0, x1), min(y0, y1), abs32(x1 - x0), abs32(y1 - y0)}
+	r := geom.Rect{min(x0, x1), min(y0, y1), abs32(x1 - x0), abs32(y1 - y0)}
 	if r.W < r.H {
 		r.X -= width / 2
 		r.W = width
@@ -492,7 +493,7 @@ func (p *Painter) Line(x0, y0, x1, y1, width float32, c Color) {
 }
 
 // Transform paints fn through projective/affine matrix m relative to the current transform.
-func (p *Painter) Transform(m Matrix, fn func()) {
+func (p *Painter) Transform(m geom.Matrix, fn func()) {
 	scene.FoldTranslations()
 	xf, clip := p.xf, p.clip
 	t := matrixScene(m, p.scale)
@@ -522,12 +523,12 @@ func (p *Painter) Opacity(a float32, fn func()) {
 }
 
 // Clip paints fn clipped to rounded rectangle r.
-func (p *Painter) Clip(r Rect, radius float32, fn func()) {
+func (p *Painter) Clip(r geom.Rect, radius float32, fn func()) {
 	p.ClipRadii(r, [4]float32{radius, radius, radius, radius}, fn)
 }
 
 // ClipRadii paints fn clipped to r with per-corner radii (TL, TR, BR, BL) in DIPs.
-func (p *Painter) ClipRadii(r Rect, radii [4]float32, fn func()) {
+func (p *Painter) ClipRadii(r geom.Rect, radii [4]float32, fn func()) {
 	prev := p.clip
 	p.add(scene.Op{Kind: scene.OpPushClip, Rect: p.snap(r), Radii: p.pixelRadii(radii), Continuous: continuousCorners})
 	p.clip = p.clip.Intersect(r)
@@ -541,7 +542,7 @@ func (p *Painter) ClipRadii(r Rect, radii [4]float32, fn func()) {
 // ClipTransformed paints fn clipped to rounded rectangle r transformed by m
 // relative to the painter's current transform, without changing the transform
 // seen by fn itself. Coordinates are kept exact (not pixel-snapped).
-func (p *Painter) ClipTransformed(m Matrix, r Rect, radius float32, fn func()) {
+func (p *Painter) ClipTransformed(m geom.Matrix, r geom.Rect, radius float32, fn func()) {
 	xf := p.xf
 	t := matrixScene(m, p.scale)
 	if t.Set {
@@ -556,7 +557,7 @@ func (p *Painter) ClipTransformed(m Matrix, r Rect, radius float32, fn func()) {
 }
 
 // MaskGradient masks what fn paints inside r by the alpha channel of gradient g.
-func (p *Painter) MaskGradient(r Rect, g Gradient, fn func()) {
+func (p *Painter) MaskGradient(r geom.Rect, g Gradient, fn func()) {
 	op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(r)}
 	g.paintOp(p, &op)
 	p.add(op)
@@ -565,7 +566,7 @@ func (p *Painter) MaskGradient(r Rect, g Gradient, fn func()) {
 }
 
 // MaskImage masks what fn paints inside r by the alpha channel of bitmap b.
-func (p *Painter) MaskImage(b *Bitmap, r Rect, fn func()) {
+func (p *Painter) MaskImage(b *Bitmap, r geom.Rect, fn func()) {
 	if b == nil || b.w <= 0 || b.h <= 0 {
 		return
 	}
@@ -583,12 +584,12 @@ func (p *Painter) MaskImage(b *Bitmap, r Rect, fn func()) {
 func (p *Painter) popClip() { p.s.Ops = append(p.s.Ops, scene.Op{Kind: scene.OpPopClip}) }
 
 // Image paints a *Bitmap or *SVG fitted inside box according to fit.
-func (p *Painter) Image(src ImageSource, box Rect, fit Fit) {
+func (p *Painter) Image(src ImageSource, box geom.Rect, fit Fit) {
 	p.ImageRounded(src, box, fit, [4]float32{})
 }
 
 // ImageRounded paints a *Bitmap or *SVG fitted inside box with rounded corners.
-func (p *Painter) ImageRounded(src ImageSource, box Rect, fit Fit, radii [4]float32) {
+func (p *Painter) ImageRounded(src ImageSource, box geom.Rect, fit Fit, radii [4]float32) {
 	prevRadii := p.imageRadii
 	p.imageRadii = radii
 	defer func() { p.imageRadii = prevRadii }()
@@ -634,7 +635,7 @@ func (p *Painter) ImageRounded(src ImageSource, box Rect, fit Fit, radii [4]floa
 	}
 }
 
-func (p *Painter) image(img *scene.Image, box, dst Rect, iw, ih float32, pixelated bool) {
+func (p *Painter) image(img *scene.Image, box, dst geom.Rect, iw, ih float32, pixelated bool) {
 	d := p.snap(dst)
 	b := p.snap(box)
 	shown := scene.Rect{X: max(d.X, b.X), Y: max(d.Y, b.Y)}
@@ -655,7 +656,7 @@ func (p *Painter) image(img *scene.Image, box, dst Rect, iw, ih float32, pixelat
 var svgSeed = maphash.MakeSeed()
 
 // Icon paints an SVG's silhouette tinted with c fitted into r via the mask atlas.
-func (p *Painter) Icon(s *SVG, r Rect, c Color) {
+func (p *Painter) Icon(s *SVG, r geom.Rect, c Color) {
 	if s == nil || c.A == 0 {
 		return
 	}
@@ -699,12 +700,12 @@ func (p *Painter) Icon(s *SVG, r Rect, c Color) {
 
 // ImageRegion paints source rectangle src (in pixels; empty = full bitmap) of b
 // into destination rectangle dst (in DIPs), with optional flip and tint.
-func (p *Painter) ImageRegion(b *Bitmap, src, dst Rect, opts ...ImageOptions) {
+func (p *Painter) ImageRegion(b *Bitmap, src, dst geom.Rect, opts ...ImageOptions) {
 	if b == nil || b.w == 0 || b.h == 0 {
 		return
 	}
 	if src.W <= 0 || src.H <= 0 {
-		src = Rect{W: float32(b.w), H: float32(b.h)}
+		src = geom.Rect{W: float32(b.w), H: float32(b.h)}
 	}
 	d := p.snap(dst)
 	if d.W <= 0 || d.H <= 0 || p.outOfView(d) {
@@ -738,13 +739,13 @@ func (p *Painter) ImageRegion(b *Bitmap, src, dst Rect, opts ...ImageOptions) {
 
 func (p *Painter) outOfView(d scene.Rect) bool {
 	b, view := d, p.clip
-	view = Rect{X: view.X * p.scale, Y: view.Y * p.scale, W: view.W * p.scale, H: view.H * p.scale}
+	view = geom.Rect{X: view.X * p.scale, Y: view.Y * p.scale, W: view.W * p.scale, H: view.H * p.scale}
 	if p.xf.Set {
 		if p.xf.Perspective() || p.s.Width <= 0 || p.s.Height <= 0 {
 			return false
 		}
 		b = p.xf.Bounds(d)
-		view = Rect{W: float32(p.s.Width), H: float32(p.s.Height)}
+		view = geom.Rect{W: float32(p.s.Width), H: float32(p.s.Height)}
 	}
 	return !(b.X < view.X+view.W && view.X < b.X+b.W && b.Y < view.Y+view.H && view.Y < b.Y+b.H)
 }

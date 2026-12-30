@@ -5,6 +5,8 @@ import (
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/lin"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 // Shared IBL prefilter dimensions across all 3D backends.
@@ -132,12 +134,12 @@ func ClampShadowSize(size int) int {
 	return min(max(size, 256), 4096)
 }
 
-// WrapIndex maps scene.Wrap3D to [0..2] (Clamp, Repeat, Mirror).
-func WrapIndex(w scene.Wrap3D) int {
+// WrapIndex maps scene3d.Wrap to [0..2] (Clamp, Repeat, Mirror).
+func WrapIndex(w scene3d.Wrap) int {
 	switch w {
-	case scene.WrapRepeat:
+	case scene3d.WrapRepeat:
 		return 1
-	case scene.WrapMirror:
+	case scene3d.WrapMirror:
 		return 2
 	default:
 		return 0
@@ -158,9 +160,9 @@ func BlendModeFor(m *scene.Material3D, transparent bool) BlendMode {
 		return BlendOpaque
 	}
 	switch m.Blending {
-	case scene.BlendingAdditive:
+	case scene3d.BlendingAdditive:
 		return BlendAdditive
-	case scene.BlendingMultiply:
+	case scene3d.BlendingMultiply:
 		return BlendMultiply
 	default:
 		return BlendAlpha
@@ -172,7 +174,7 @@ func BlendModeFor(m *scene.Material3D, transparent bool) BlendMode {
 func MaterialTextures(m *scene.Material3D) (imgs [7]*scene.Image, flatNormalSlot1 bool, primary scene.TextureSlot3D) {
 	slot1, slot2 := m.NormalMap.Image, m.RoughnessMap.Image
 	flatNormalSlot1 = true
-	if m.Kind == scene.MaterialToon {
+	if m.Kind == scene3d.MaterialToon {
 		slot1, slot2 = m.ToonMap.Image, m.SphereMap.Image
 		flatNormalSlot1 = false
 	}
@@ -204,7 +206,7 @@ func PackUserTextures(m *scene.Material3D) (imgs [7]*scene.Image, wrap, near [7]
 // PackInstances writes coalesced opaque, transparent, and shadow batch instances
 // into dst, populating each batch's StartInst and per-command instOffsets.
 func PackInstances(
-	dst []scene.Instance3D,
+	dst []scene3d.Instance,
 	draws []scene.DrawCmd3D,
 	opaqueOrder []DrawItem, opaqueBatches []DrawBatch,
 	transOrder []DrawItem, transBatches []DrawBatch,
@@ -311,7 +313,7 @@ func VSMBlurPasses(size int, radius float32) (pH, pV gpu.Pass, ok bool) {
 
 // BuildPostSteps constructs the 1..4 fullscreen post-process passes:
 // ToneMap(MSAA) -> optional Mitchell H/V -> optional spatial RCAS.
-func BuildPostSteps(w, h, rtW, rtH, msaa int, toneMapping scene.ToneMapping3D, exposure, sharpen float32, useSS, useRCAS bool) (steps [4]PostStep, n int) {
+func BuildPostSteps(w, h, rtW, rtH, msaa int, toneMapping scene3d.ToneMapping, exposure, sharpen float32, useSS, useRCAS bool) (steps [4]PostStep, n int) {
 	toneDst := TargetCanvas
 	if useSS {
 		toneDst = TargetSSResolve
@@ -395,25 +397,25 @@ func LinearClearColor(c [4]float32) [4]float32 {
 }
 
 // BuildCBFrame constructs the per-frame constant buffer plus resolved envPreset & exposure.
-func BuildCBFrame(s3 *scene.Scene3D, shadowSize int, shadowActive bool, iblMaxMip float32, hasIBL bool) (cb CBFrame, envPreset scene.EnvPreset3D, exposure float32) {
-	proj := s3.Camera.Proj
+func BuildCBFrame(s3 *scene.Scene3D, shadowSize int, shadowActive bool, iblMaxMip float32, hasIBL bool) (cb CBFrame, envPreset scene3d.EnvPreset, exposure float32) {
+	proj := lin.Mat4(s3.Camera.Proj)
 	if s3.Camera.GLDepth {
-		proj = RemapGLToZO(proj)
+		proj = proj.RemapGLToZO()
 	}
-	viewProj := MulMat4Col(proj, s3.Camera.View)
-	invViewProj := InvertMat4Col(viewProj)
+	viewProj := proj.Mul(s3.Camera.View)
+	invViewProj := viewProj.Invert()
 
-	lightVP := s3.Lights.Shadow.LightViewProj
+	lightVP := lin.Mat4(s3.Lights.Shadow.LightViewProj)
 	if s3.Lights.Shadow.GLDepth {
-		lightVP = RemapGLToZO(lightVP)
+		lightVP = lightVP.RemapGLToZO()
 	}
 
 	envPreset = s3.EnvPreset
 	if hasIBL {
-		envPreset = scene.EnvHDRI
+		envPreset = scene3d.EnvHDRI
 	}
 	envIntensity := s3.EnvIntensity
-	if envIntensity <= 0 && envPreset != scene.EnvNone {
+	if envIntensity <= 0 && envPreset != scene3d.EnvNone {
 		envIntensity = 1
 	}
 	exposure = s3.Exposure

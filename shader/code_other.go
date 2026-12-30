@@ -4,7 +4,7 @@ package shader
 
 import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/ir"
 )
 
-func code(*shaderir.Program, *scene.Effect) ([]int, int) { return nil, 0 }
+func code(*ir.Module, *scene.Effect) {}

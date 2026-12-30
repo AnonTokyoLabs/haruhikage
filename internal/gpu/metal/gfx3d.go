@@ -14,23 +14,24 @@ import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/gfx3d"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 const (
-	pixelFormatRG16Float    = 65
-	pixelFormatRG32Float    = 105
-	pixelFormatDepth32Float = 252
-	texType2D, texType2DMS  = 2, 4
-	storagePrivate          = 2
-	primitiveTriangle       = 3
-	indexTypeUInt32         = 1
-	windingCCW              = 1
-	cullNone, cullFront, cullBack = 0, 1, 2
-	fillModeFill, fillModeLines   = 0, 1
-	cmpLessEqual, cmpAlways       = 3, 7
-	addrClampToEdge, addrRepeat, addrMirrorRepeat = 0, 2, 3
-	filterNearest                                 = 0
-	mipFilterNone, mipFilterLinear                = 0, 2
+	pixelFormatRG16Float                                = 65
+	pixelFormatRG32Float                                = 105
+	pixelFormatDepth32Float                             = 252
+	texType2D, texType2DMS                              = 2, 4
+	storagePrivate                                      = 2
+	primitiveTriangle                                   = 3
+	indexTypeUInt32                                     = 1
+	windingCCW                                          = 1
+	cullNone, cullFront, cullBack                       = 0, 1, 2
+	fillModeFill, fillModeLines                         = 0, 1
+	cmpLessEqual, cmpAlways                             = 3, 7
+	addrClampToEdge, addrRepeat, addrMirrorRepeat       = 0, 2, 3
+	filterNearest                                       = 0
+	mipFilterNone, mipFilterLinear                      = 0, 2
 	blendSrcAlpha, blendOneMinusSrcAlpha, blendDstColor = 4, 5, 6
 	storeActionDontCare                                 = 0
 )
@@ -72,7 +73,7 @@ type mtlUploadChunk struct {
 }
 
 type mtlShader3D struct {
-	libVS, libPS, libPSShadow                         id
+	libVS, libPS, libPSShadow                            id
 	fnVS, fnVSShadow, fnPS, fnPSShadowPCF, fnPSShadowVSM id
 }
 
@@ -111,23 +112,23 @@ type gfx3dState struct {
 	vsmBlurPipe id
 	pipes       map[mtlPipe3DKey]id
 
-	dsOpaque, dsTransparent, dsNoDepth            id
-	matSamps                                      [9][2]id
-	sampShadowCmp, sampClamp, sampIBL             id
-	whiteTex, flatNormalTex, dummyDepthTex, brdf  id
-	dummyTangentBuf, zeroUniformBuf               id
+	dsOpaque, dsTransparent, dsNoDepth           id
+	matSamps                                     [9][2]id
+	sampShadowCmp, sampClamp, sampIBL            id
+	whiteTex, flatNormalTex, dummyDepthTex, brdf id
+	dummyTangentBuf, zeroUniformBuf              id
 
 	uploads     [ringSize][]mtlUploadChunk
 	uploadFrame [ringSize]uint64
 	curInst     id
 	curInstOff  int
 
-	rtW, rtH, rtMSAA           int
-	colorMSAA, colorResolved   id
-	depthTex                   id
-	postTex                    [5]id // indexed by gfx3d.TargetKind
-	shadowDepth, vsmDepth      id
-	vsm                        [2]id
+	rtW, rtH, rtMSAA         int
+	colorMSAA, colorResolved id
+	depthTex                 id
+	postTex                  [5]id // indexed by gfx3d.TargetKind
+	shadowDepth, vsmDepth    id
+	vsm                      [2]id
 
 	// Active frame & pass state
 	cbFrame  *gfx3d.CBFrame
@@ -141,8 +142,8 @@ type gfx3dState struct {
 	defMat   bool
 	passFmt  uint
 
-	selDrawIndexed objc.SEL
-	selSetVBufOff  objc.SEL
+	selDrawIndexed  objc.SEL
+	selSetVBufOff   objc.SEL
 	selSetViewports objc.SEL
 }
 
@@ -577,16 +578,16 @@ func (g *gfx3dState) EnsurePostRT(kind gfx3d.TargetKind, w, h int) error {
 	return nil
 }
 
-func (g *gfx3dState) EnsureShadowRT(size int, kind scene.ShadowType3D) error {
+func (g *gfx3dState) EnsureShadowRT(size int, kind scene3d.ShadowType) error {
 	release(&g.shadowDepth)
 	release(&g.vsm[0])
 	release(&g.vsm[1])
 	release(&g.vsmDepth)
 	var err error
 	switch kind {
-	case scene.ShadowPCF:
+	case scene3d.ShadowPCF:
 		g.shadowDepth, err = g.newTex3D(size, size, 1, 1, pixelFormatDepth32Float, usageRenderTarget|usageShaderRead, true)
-	case scene.ShadowVSM:
+	case scene3d.ShadowVSM:
 		if g.vsm[0], err = g.newTex3D(size, size, 1, 1, pixelFormatRG32Float, usageRenderTarget|usageShaderRead, true); err != nil {
 			return err
 		}
@@ -617,10 +618,10 @@ func (g *gfx3dState) newBytesBuf(p unsafe.Pointer, n uintptr) (id, error) {
 	return b, nil
 }
 
-func (g *gfx3dState) UploadStaticMesh(m *scene.Mesh3D) (any, error) {
+func (g *gfx3dState) UploadStaticMesh(m *scene3d.Mesh) (any, error) {
 	gm := &mtlMesh3D{idxCount: uint32(len(m.Indices))}
 	var err error
-	if gm.vb, err = g.newBytesBuf(unsafe.Pointer(&m.Vertices[0]), uintptr(len(m.Vertices))*unsafe.Sizeof(scene.Vertex3D{})); err != nil {
+	if gm.vb, err = g.newBytesBuf(unsafe.Pointer(&m.Vertices[0]), uintptr(len(m.Vertices))*unsafe.Sizeof(scene3d.Vertex{})); err != nil {
 		return nil, err
 	}
 	if gm.ib, err = g.newBytesBuf(unsafe.Pointer(&m.Indices[0]), uintptr(len(m.Indices))*4); err != nil {
@@ -637,7 +638,7 @@ func (g *gfx3dState) UploadStaticMesh(m *scene.Mesh3D) (any, error) {
 	return gm, nil
 }
 
-func (g *gfx3dState) UploadDynamicMesh(prev any, m *scene.Mesh3D, sameMeshID bool) (any, error) {
+func (g *gfx3dState) UploadDynamicMesh(prev any, m *scene3d.Mesh, sameMeshID bool) (any, error) {
 	gm, _ := prev.(*mtlMesh3D)
 	if gm != nil && sameMeshID && gm.vb != 0 && gm.ib != 0 && gm.vbFrame == g.r.frame {
 		return gm, nil
@@ -645,12 +646,12 @@ func (g *gfx3dState) UploadDynamicMesh(prev any, m *scene.Mesh3D, sameMeshID boo
 	if gm == nil {
 		gm = &mtlMesh3D{isDyn: true}
 	}
-	vBytes := len(m.Vertices) * int(unsafe.Sizeof(scene.Vertex3D{}))
+	vBytes := len(m.Vertices) * int(unsafe.Sizeof(scene3d.Vertex{}))
 	vb, vbOff, vRaw, err := g.allocUpload(vBytes)
 	if err != nil {
 		return gm, err
 	}
-	copy(unsafe.Slice((*scene.Vertex3D)(unsafe.Pointer(&vRaw[0])), len(m.Vertices)), m.Vertices)
+	copy(unsafe.Slice((*scene3d.Vertex)(unsafe.Pointer(&vRaw[0])), len(m.Vertices)), m.Vertices)
 	gm.vb, gm.vbOff, gm.vbFrame = vb, vbOff, g.r.frame
 
 	if nIdx := uint32(len(m.Indices)); gm.ib == 0 || gm.idxCount != nIdx {
@@ -680,7 +681,7 @@ func (g *gfx3dState) FreeMesh(h any, _ bool) {
 	}
 }
 
-func (g *gfx3dState) CreateCustomShader(sh *scene.Shader3D) (any, error) {
+func (g *gfx3dState) CreateCustomShader(sh *scene3d.Shader) (any, error) {
 	gs := &mtlShader3D{}
 	var err error
 	if sh.HasDisplace {
@@ -716,7 +717,7 @@ func (g *gfx3dState) CreateCustomShader(sh *scene.Shader3D) (any, error) {
 	return gs, nil
 }
 
-func (g *gfx3dState) EnsureCustomShadowPS(h any, sh *scene.Shader3D, _ bool) error {
+func (g *gfx3dState) EnsureCustomShadowPS(h any, sh *scene3d.Shader, _ bool) error {
 	gs, _ := h.(*mtlShader3D)
 	if gs == nil || !sh.HasSurface || gs.libPSShadow != 0 {
 		return nil
@@ -749,7 +750,7 @@ func (g *gfx3dState) FreeCustomShader(h any) {
 	gs.free()
 }
 
-func (g *gfx3dState) BuildIBL(env *scene.EnvMap3D, needBRDF bool) (any, error) {
+func (g *gfx3dState) BuildIBL(env *scene3d.EnvMap, needBRDF bool) (any, error) {
 	if needBRDF && g.brdf == 0 {
 		tex, err := g.newTex3D(gfx3d.IBLBRDFSize, gfx3d.IBLBRDFSize, 1, 1, pixelFormatRG16Float, usageRenderTarget|usageShaderRead, true)
 		if err != nil {
@@ -799,15 +800,15 @@ func (g *gfx3dState) FreeIBL(h any) {
 	}
 }
 
-func (g *gfx3dState) UploadInstances(total int, write func(dst []scene.Instance3D)) error {
-	const instSize = int(unsafe.Sizeof(scene.Instance3D{}))
+func (g *gfx3dState) UploadInstances(total int, write func(dst []scene3d.Instance)) error {
+	const instSize = int(unsafe.Sizeof(scene3d.Instance{}))
 	buf, off, raw, err := g.allocUpload(max(total, 1) * instSize)
 	if err != nil {
 		return err
 	}
 	g.curInst, g.curInstOff = buf, off
 	if total > 0 {
-		write(unsafe.Slice((*scene.Instance3D)(unsafe.Pointer(&raw[0])), total))
+		write(unsafe.Slice((*scene3d.Instance)(unsafe.Pointer(&raw[0])), total))
 	}
 	return nil
 }
@@ -834,7 +835,7 @@ func (g *gfx3dState) bindPassGlobals(enc, shadowDepth, shadowVSM, irr, pref id) 
 	send(enc, "setFragmentSamplerState:atIndex:", g.sampIBL, 3)
 }
 
-func (g *gfx3dState) BeginPass(kind gfx3d.PassKind, w, h int, clearLinear [4]float32, shadowType scene.ShadowType3D, shadowActive bool, iblHandle any) error {
+func (g *gfx3dState) BeginPass(kind gfx3d.PassKind, w, h int, clearLinear [4]float32, shadowType scene3d.ShadowType, shadowActive bool, iblHandle any) error {
 	rpd := send(renderPass, "renderPassDescriptor")
 	da := send(rpd, "depthAttachment")
 	send(da, "setLoadAction:", loadActionClear)
@@ -888,10 +889,10 @@ func (g *gfx3dState) BeginPass(kind gfx3d.PassKind, w, h int, clearLinear [4]flo
 	g.setViewport(enc, w, h)
 	send(enc, "setFrontFacingWinding:", windingCCW)
 	sdTex, svTex, irrTex, prefTex := g.dummyDepthTex, g.whiteTex, g.whiteTex, g.whiteTex
-	if shadowActive && shadowType == scene.ShadowPCF && g.shadowDepth != 0 {
+	if shadowActive && shadowType == scene3d.ShadowPCF && g.shadowDepth != 0 {
 		sdTex = g.shadowDepth
 	}
-	if shadowActive && shadowType == scene.ShadowVSM && g.vsm[0] != 0 {
+	if shadowActive && shadowType == scene3d.ShadowVSM && g.vsm[0] != 0 {
 		svTex = g.vsm[0]
 	}
 	if ibl, _ := iblHandle.(*mtlIBL3D); ibl != nil {
@@ -1040,9 +1041,9 @@ func (g *gfx3dState) DrawBatch(kind gfx3d.PassKind, b *gfx3d.BatchDraw) error {
 		}
 		cull := uintptr(cullBack)
 		switch mat.Side {
-		case scene.SideBack:
+		case scene3d.SideBack:
 			cull = cullFront
-		case scene.SideDouble:
+		case scene3d.SideDouble:
 			cull = cullNone
 		}
 		if cull != g.lastCull {
@@ -1083,7 +1084,7 @@ func (g *gfx3dState) DrawBatch(kind gfx3d.PassKind, b *gfx3d.BatchDraw) error {
 		}
 		g.lastMesh = gm
 	}
-	purego.SyscallN(msgSend, enc, uintptr(g.selSetVBufOff), uintptr(g.curInstOff+b.StartInst*int(unsafe.Sizeof(scene.Instance3D{}))), 6)
+	purego.SyscallN(msgSend, enc, uintptr(g.selSetVBufOff), uintptr(g.curInstOff+b.StartInst*int(unsafe.Sizeof(scene3d.Instance{}))), 6)
 	purego.SyscallN(msgSend, enc, uintptr(g.selDrawIndexed), primitiveTriangle, uintptr(b.IndexCount), indexTypeUInt32, gm.ib, uintptr(b.IndexStart)*4, uintptr(b.InstCount), 0, 0)
 	return nil
 }

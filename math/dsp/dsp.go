@@ -87,7 +87,7 @@ func Sinc(x float64) float64 {
 // BesselI0 returns the modified Bessel function of the first kind, order zero.
 func BesselI0(x float64) float64 {
 	sum, term := 1.0, 1.0
-	for k := 1; term > 1e-12*sum; k++ {
+	for k := 1; term > 1e-13*sum; k++ {
 		h := x / 2 / float64(k)
 		term *= h * h
 		sum += term

@@ -4,7 +4,7 @@ import (
 	_ "embed"
 	"sync"
 
-	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 //go:embed gfx3d_metal.metal
@@ -45,12 +45,12 @@ func MetalSource() string { initMetal(); return metalFullSrc }
 // before built-in-only entry points, used as the shell prefix for custom shaders.
 func MetalCommonPrefix() string { initMetal(); return metalCommonSrc }
 
-func BuildCustomMetalVSSource(sh *scene.Shader3D) string {
+func BuildCustomMetalVSSource(sh *scene3d.Shader) string {
 	initMetal()
 	return assembleCustomShader("#define AM_STAGE_VS 1\n", false, metalCommonSrc, metalCustomShellHdr, sh.MSLUniforms, metalEmptyUniforms, sh.MSLHelpers, sh.MSLDisplace, metalCustomVSEntries)
 }
 
-func BuildCustomMetalPSSource(sh *scene.Shader3D, shadowPass bool) string {
+func BuildCustomMetalPSSource(sh *scene3d.Shader, shadowPass bool) string {
 	initMetal()
 	return assembleCustomShader("#define AM_STAGE_PS 1\n", shadowPass, metalCommonSrc, metalCustomShellHdr, sh.MSLUniforms, metalEmptyUniforms, sh.MSLHelpers, sh.MSLSurface, metalCustomPSEntries)
 }

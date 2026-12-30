@@ -1,29 +1,29 @@
-// Package shader compiles and draws custom Go-syntax (Kage) fragment shaders
-// on the GPU (Direct3D 11 on Windows, Metal on macOS, Vulkan on Linux) and
-// identically on the CPU interpreter.
+// Package shader compiles and draws custom TypeScript/JavaScript fragment and
+// layer effect shaders directly on the GPU (Direct3D 11 HLSL on Windows, Metal
+// MSL on macOS, Vulkan GLSL/SPIR-V on Linux) and identically on the CPU.
 package shader
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"math"
 	"reflect"
-	"regexp"
 	"sync"
 
 	"github.com/AnonTokyoLabs/haruhikage"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shader"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir/interp"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/build"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/interp"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/ir"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/types"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Shader is a compiled fragment or layer effect shader safe to share across
 // render workers.
 type Shader struct {
+	mod      *ir.Module
 	prog     *interp.Program
+	progOnce sync.Once
 	fx       *scene.Effect
 	uniforms map[string]uniform
 	words    int
@@ -40,116 +40,64 @@ const (
 	layerEffect
 )
 
-var entries = [...]struct{ name, wrap string }{
-	fragment:         {"Fragment", ""},
-	colorEffect:      {"ColorEffect", "return ColorEffect(q, layerAt(q))"},
-	distortionEffect: {"DistortionEffect", "return layerSample(DistortionEffect(q))"},
-	layerEffect:      {"LayerEffect", "return LayerEffect(q)"},
+var kindNames = [...]string{
+	fragment:         "Fragment",
+	colorEffect:      "ColorEffect",
+	distortionEffect: "DistortionEffect",
+	layerEffect:      "LayerEffect",
 }
 
 type uniform struct {
-	t       shaderir.Type
+	t       types.Type
 	word, n int
 }
 
-var bridge = []string{
-	shader.ImageSizesUniform, shader.RectSizeUniform, shader.ScaleUniform, shader.LayerInsetUniform,
-	shader.BackdropRow0Uniform, shader.BackdropRow1Uniform, shader.BackdropAreaUniform, shader.InstanceUniform,
-}
-
 const (
-	scaleWord    = 2*shader.MaxImages + 2
+	scaleWord    = 2*interp.MaxImages + 2
 	insetWord    = scaleWord + 1
 	row0Word     = insetWord + 2
 	row1Word     = row0Word + 3
 	areaWord     = row1Word + 3
 	instanceWord = areaWord + 4
-	bridgeWords  = instanceWord + 4*(shader.MaxInstanceData/4+1)
+	bridgeWords  = interp.BridgeWords
 )
 
-var bridgeWordsAt = []int{0, scaleWord - 2, scaleWord, insetWord, row0Word, row1Word, areaWord, instanceWord}
-
-var (
-	readsBackdrop = regexp.MustCompile(`\bbackdrop(At|Sample)\b`)
-	backdropImage = regexp.MustCompile(`\bimage` + fmt.Sprint(shader.BackdropImage) + `(At|Sample|Size)\b`)
-	layerImage    = regexp.MustCompile(`\bimage` + fmt.Sprint(shader.LayerImage) + `(At|Sample|Size)\b`)
-)
-
-func kindOf(src string) (kind, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
-	if err != nil {
-		return 0, nil
+func (s *Shader) ensureProg() *interp.Program {
+	if s.prog != nil {
+		return s.prog
 	}
-	var found []kind
-	for _, d := range f.Decls {
-		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
-			for k, e := range entries {
-				if fn.Name.Name == e.name {
-					found = append(found, kind(k))
-				}
-			}
+	if s.mod == nil {
+		return nil
+	}
+	s.progOnce.Do(func() {
+		if p, err := interp.New(s.mod); err == nil {
+			s.prog = p
 		}
-	}
-	switch {
-	case len(found) == 0:
-		return 0, nil
-	case len(found) > 1:
-		return 0, fmt.Errorf("shader: %s and %s: a shader has one entry point", entries[found[0]].name, entries[found[1]].name)
-	}
-	k := found[0]
-	if k != fragment && layerImage.MatchString(src) {
-		return 0, fmt.Errorf("shader: an effect's shader reads image0 to image%d: image%d is its content (layerAt, layerSample)", shader.LayerImage-1, shader.LayerImage)
-	}
-	return k, nil
+	})
+	return s.prog
 }
 
-// Compile compiles a Kage/Go fragment shader from source.
+func kindFromEntry(name string) (kind, error) {
+	switch name {
+	case "Fragment":
+		return fragment, nil
+	case "ColorEffect":
+		return colorEffect, nil
+	case "DistortionEffect":
+		return distortionEffect, nil
+	case "LayerEffect":
+		return layerEffect, nil
+	}
+	return 0, fmt.Errorf("shader: unknown entry kind %q", name)
+}
+
+// Compile compiles a standalone TypeScript/JavaScript 2D shader from source.
 func Compile(src string) (*Shader, error) {
-	k, err := kindOf(src)
+	built, err := build.BuildSource("shader.ts", src)
 	if err != nil {
 		return nil, err
 	}
-	full := src
-	if k != fragment {
-		full += "\nfunc Fragment(dst vec4, pos vec2) vec4 {\n\tq := pos - " + shader.LayerInsetUniform + "/pixelScale()\n\t" + entries[k].wrap + "\n}\n"
-	}
-	p, err := shader.CompileFragment([]byte(full))
-	if err != nil {
-		return nil, err
-	}
-	for i, name := range bridge {
-		if i >= len(p.UniformNames) || p.UniformNames[i] != name {
-			return nil, fmt.Errorf("shader: the uniforms start with %v, not %v", p.UniformNames, bridge)
-		}
-	}
-	backdrop := readsBackdrop.MatchString(src)
-	if backdrop && backdropImage.MatchString(src) {
-		return nil, fmt.Errorf("shader: a shader reading its backdrop reads image%d no more: it holds the backdrop (backdropAt, backdropSample)", shader.BackdropImage)
-	}
-	prog, err := interp.New(p)
-	if err != nil {
-		return nil, err
-	}
-	s := &Shader{prog: prog, uniforms: map[string]uniform{}, kind: k, backdrop: backdrop}
-	for i, n := range interp.UniformWords(p) {
-		if i < len(bridgeWordsAt) && s.words != bridgeWordsAt[i] {
-			return nil, fmt.Errorf("shader: the bridge's %s at word %d, not %d", p.UniformNames[i], s.words, bridgeWordsAt[i])
-		}
-		s.uniforms[p.UniformNames[i]] = uniform{t: p.Uniforms[i], word: s.words, n: n}
-		s.words += n
-	}
-	s.fx = &scene.Effect{
-		Name:     "shader",
-		Backdrop: backdrop,
-		Pixels:   func() scene.EffectPixels { return &pixels{prog: prog, backdrop: backdrop} },
-	}
-	lanes, size := code(p, s.fx)
-	l := &scene.ShaderLayout{Size: size}
-	for _, at := range lanes {
-		l.Lanes = append(l.Lanes, int32(at))
-	}
-	s.fx.Shader = l
-	return s, nil
+	return compileModule(built.Module)
 }
 
 // MustCompile compiles src and panics on error.
@@ -161,13 +109,41 @@ func MustCompile(src string) *Shader {
 	return s
 }
 
+func compileModule(mod *ir.Module) (*Shader, error) {
+	if mod == nil || mod.Entry == nil {
+		return nil, fmt.Errorf("shader: nil IR module")
+	}
+	k, err := kindFromEntry(mod.EntryKind)
+	if err != nil {
+		return nil, err
+	}
+	s := &Shader{
+		mod:      mod,
+		uniforms: make(map[string]uniform, len(mod.Uniforms)),
+		words:    bridgeWords,
+		kind:     k,
+		backdrop: mod.UsesBackdrop,
+	}
+	for _, u := range mod.Uniforms {
+		n := u.Type.WordCount()
+		s.uniforms[u.Name] = uniform{t: u.Type, word: s.words, n: n}
+		s.words += n
+	}
+	s.fx = &scene.Effect{
+		Name:     "shader",
+		Backdrop: mod.UsesBackdrop,
+		Pixels:   func() scene.EffectPixels { return &pixels{s: s, backdrop: mod.UsesBackdrop} },
+	}
+	code(mod, s.fx)
+	return s, nil
+}
+
 // Options configures uniforms, bound textures, corner radius, and layer effect parameters.
 type Options struct {
 	Uniforms        map[string]any
-	Values          *Values
 	Images          [4]*haruhikage.Bitmap
 	Radius          float32
-	MaxSampleOffset haruhikage.Point
+	MaxSampleOffset geom.Point
 	BackdropBlur    float32
 	// ExactLayerSize requests exact pixel dimensions for offscreen layer textures
 	// without rounding up to block multiples (for Effects).
@@ -175,19 +151,19 @@ type Options struct {
 }
 
 // Draw fills rectangle r with the shader.
-func (s *Shader) Draw(p *haruhikage.Painter, r haruhikage.Rect, o Options) {
+func (s *Shader) Draw(p *haruhikage.Painter, r geom.Rect, o Options) {
 	s.must(fragment)
-	p.ShaderEffect(s.fx, r, o.Radius, s.input(p, r, r, o, haruhikage.Point{}))
+	p.ShaderEffect(s.fx, r, o.Radius, s.input(p, r, r, o, geom.Point{}))
 }
 
 const (
-	MaxInstanceStride = shader.MaxInstanceData
+	MaxInstanceStride = 16
 	MaxInstances      = 1 << 16
 )
 
 // Instances specifies quads and per-instance float payloads for DrawInstances.
 type Instances struct {
-	Rects  []haruhikage.Rect
+	Rects  []geom.Rect
 	Data   []float32
 	Stride int
 }
@@ -207,38 +183,7 @@ func (s *Shader) DrawInstances(p *haruhikage.Painter, in Instances, o Options) {
 	case len(in.Rects) == 0:
 		return
 	}
-	p.ShaderInstances(s.fx, in.Rects, in.Data, in.Stride, o.Radius, s.input(p, haruhikage.Rect{}, haruhikage.Rect{}, o, haruhikage.Point{}))
-}
-
-// Fill fills the text, paths, and icons painted by fn with the shader over box.
-func (s *Shader) Fill(p *haruhikage.Painter, box haruhikage.Rect, o Options, fn func()) {
-	s.must(fragment)
-	if s.backdrop {
-		panic("shader: a shader reading its backdrop fills rectangles (Draw), not shapes (Fill)")
-	}
-	p.ShaderFill(s.fx, box, s.input(p, box, box, o, haruhikage.Point{}), fn)
-}
-
-// FillPath fills path with the shader across path.Bounds().
-func (s *Shader) FillPath(p *haruhikage.Painter, path *haruhikage.Path, o Options) {
-	s.Fill(p, path.Bounds(), o, func() { p.FillPath(path, haruhikage.White) })
-}
-
-// StrokePath strokes path with the shader across its expanded bounds.
-func (s *Shader) StrokePath(p *haruhikage.Painter, path *haruhikage.Path, width float32, o Options) {
-	b := path.Bounds()
-	h := width / 2
-	s.Fill(p, haruhikage.Rect{X: b.X - h, Y: b.Y - h, W: b.W + width, H: b.H + width}, o, func() {
-		p.StrokePath(path, width, haruhikage.White)
-	})
-}
-
-// Text draws a line of text at (x, y) filled with the shader.
-func (s *Shader) Text(p *haruhikage.Painter, x, y float32, text string, size float32, o Options) {
-	l := p.ShapeText(text, haruhikage.TextStyle{Size: size}, 0)
-	s.Fill(p, haruhikage.Rect{X: x, Y: y, W: l.Width(), H: l.Height()}, o, func() {
-		p.Text(l, x, y, haruhikage.White)
-	})
+	p.ShaderInstances(s.fx, in.Rects, in.Data, in.Stride, o.Radius, s.input(p, geom.Rect{}, geom.Rect{}, o, geom.Point{}))
 }
 
 // Effect wraps a ColorEffect, DistortionEffect, or LayerEffect shader as a
@@ -256,25 +201,30 @@ type Effect struct {
 	o Options
 }
 
-func (fx Effect) EffectMargin() haruhikage.Point { return fx.o.MaxSampleOffset }
-func (fx Effect) ExactLayerSize() bool           { return fx.o.ExactLayerSize }
+func (fx Effect) EffectMargin() geom.Point { return fx.o.MaxSampleOffset }
+func (fx Effect) ExactLayerSize() bool     { return fx.o.ExactLayerSize }
 
-func (fx Effect) PaintEffect(p *haruhikage.Painter, box haruhikage.Rect, content *haruhikage.Bitmap, inset haruhikage.Point) {
+func (fx Effect) PaintEffect(p *haruhikage.Painter, box geom.Rect, content *haruhikage.Bitmap, inset geom.Point) {
 	if fx.s == nil || content == nil {
 		return
 	}
 	o := fx.o
-	o.Images[shader.LayerImage] = content
+	o.Images[interp.LayerImage] = content
 	s := p.Scale()
 	w, h := content.Size()
-	area := haruhikage.Rect{X: box.X - inset.X/s, Y: box.Y - inset.Y/s, W: float32(w) / s, H: float32(h) / s}
+	area := geom.Rect{X: box.X - inset.X/s, Y: box.Y - inset.Y/s, W: float32(w) / s, H: float32(h) / s}
 	p.ShaderEffect(fx.s.fx, area, 0, fx.s.input(p, box, area, o, inset))
 }
 
 func (s *Shader) must(k kind) {
 	if s.kind != k {
-		panic(fmt.Sprintf("shader: a shader of %s draws through Effect, not Draw or Fill", entries[s.kind].name))
+		panic(fmt.Sprintf("shader: a shader of %s draws through Effect, not Draw or Fill", kindNames[s.kind]))
 	}
+}
+
+type colorValue struct {
+	u uniform
+	c haruhikage.Color
 }
 
 type wideColor struct {
@@ -282,14 +232,14 @@ type wideColor struct {
 	c [4]float32
 }
 
-func (s *Shader) input(p *haruhikage.Painter, r, area haruhikage.Rect, o Options, inset haruhikage.Point) haruhikage.ShaderInput {
-	words := p.EffectWords(s.words)
-	if v := o.Values; v != nil {
-		if v.s != s {
-			panic("shader: Options.Values of another shader")
-		}
-		copy(words[bridgeWords:], v.words[bridgeWords:])
+func writeColor(lanes []uint32, c [4]float32) {
+	for i := range lanes {
+		lanes[i] = math.Float32bits(c[i])
 	}
+}
+
+func (s *Shader) input(p *haruhikage.Painter, r, area geom.Rect, o Options, inset geom.Point) haruhikage.ShaderInput {
+	words := p.EffectWords(s.words)
 	for i, b := range o.Images {
 		if b != nil {
 			w, h := b.Size()
@@ -303,7 +253,7 @@ func (s *Shader) input(p *haruhikage.Painter, r, area haruhikage.Rect, o Options
 	if s.backdrop {
 		blur = max(o.BackdropBlur, 0) * p.Scale()
 		bk := p.EffectBackdrop(area, blur, inset)
-		i := shader.BackdropImage
+		i := interp.BackdropImage
 		words[2*i], words[2*i+1] = math.Float32bits(float32(bk.W)), math.Float32bits(float32(bk.H))
 		for k, x := range bk.ToFrame[0] {
 			words[row0Word+k] = math.Float32bits(x)
@@ -316,33 +266,27 @@ func (s *Shader) input(p *haruhikage.Painter, r, area haruhikage.Rect, o Options
 	var mapColors []colorValue
 	for name, v := range o.Uniforms {
 		u, ok := s.uniforms[name]
-		if !ok || name[0] == '_' {
+		if !ok || name == "" || name[0] == '_' {
 			continue
 		}
-		if c, ok := v.(haruhikage.Color); ok && (u.t.Main == shaderir.Vec3 || u.t.Main == shaderir.Vec4) {
+		if c, ok := v.(haruhikage.Color); ok && (u.t.Kind == types.Vec3 || u.t.Kind == types.Vec4) {
 			mapColors = append(mapColors, colorValue{u, c})
 			continue
 		}
-		kind := u.t.Scalar()
-		if u.t.Main == shaderir.Array {
-			kind = u.t.Sub[0].Scalar()
+		scKind := u.t.ScalarType().Kind
+		if u.t.Kind == types.Array && u.t.Elem != nil {
+			scKind = u.t.Elem.ScalarType().Kind
 		}
-		set(words[u.word:u.word+u.n], kind, name, v)
+		set(words[u.word:u.word+u.n], scKind, name, v)
 	}
 	in := haruhikage.ShaderInput{Uniforms: words, Images: o.Images, Blur: blur}
 	var buf [8]wideColor
 	wide := buf[:0]
-	var vals []colorValue
-	if o.Values != nil {
-		vals = o.Values.colors
-	}
-	for _, list := range [2][]colorValue{vals, mapColors} {
-		for _, cv := range list {
-			srgb, w := p.EffectColor(cv.c)
-			writeColor(words[cv.u.word:cv.u.word+cv.u.n], srgb)
-			if w != srgb {
-				wide = append(wide, wideColor{cv.u, w})
-			}
+	for _, cv := range mapColors {
+		srgb, w := p.EffectColor(cv.c)
+		writeColor(words[cv.u.word:cv.u.word+cv.u.n], srgb)
+		if w != srgb {
+			wide = append(wide, wideColor{cv.u, w})
 		}
 	}
 	if len(wide) > 0 {
@@ -355,7 +299,7 @@ func (s *Shader) input(p *haruhikage.Painter, r, area haruhikage.Rect, o Options
 	return in
 }
 
-func set(lanes []uint32, kind shaderir.BasicType, name string, v any) {
+func set(lanes []uint32, kind types.Kind, name string, v any) {
 	if c, ok := v.(haruhikage.Color); ok {
 		for i, x := range [4]uint8{c.R, c.G, c.B, c.A} {
 			if i < len(lanes) {
@@ -393,7 +337,7 @@ func number(x reflect.Value) bool {
 	return false
 }
 
-func lane(kind shaderir.BasicType, x reflect.Value) uint32 {
+func lane(kind types.Kind, x reflect.Value) uint32 {
 	var i int64
 	var f float64
 	switch x.Kind() {
@@ -410,9 +354,9 @@ func lane(kind shaderir.BasicType, x reflect.Value) uint32 {
 		i, f = x.Int(), float64(x.Int())
 	}
 	switch kind {
-	case shaderir.Float:
+	case types.Float:
 		return math.Float32bits(float32(f))
-	case shaderir.Bool:
+	case types.Bool:
 		if f != 0 {
 			return 1
 		}
@@ -422,6 +366,7 @@ func lane(kind shaderir.BasicType, x reflect.Value) uint32 {
 }
 
 type pixels struct {
+	s        *Shader
 	prog     *interp.Program
 	in       interp.Inputs
 	rect     scene.Rect
@@ -432,6 +377,9 @@ type pixels struct {
 }
 
 func (x *pixels) Begin(op *scene.EffectOp, rect scene.Rect, radii [4]float32) {
+	if x.prog == nil && x.s != nil {
+		x.prog = x.s.ensureProg()
+	}
 	x.rect = rect
 	x.in.Uniforms = op.Uniforms
 	x.in.Images = x.in.Images[:0]
@@ -451,18 +399,21 @@ func (x *pixels) Begin(op *scene.EffectOp, rect scene.Rect, radii [4]float32) {
 		x.words = append(x.words[:0], op.Uniforms...)
 		inst := x.words[instanceWord:bridgeWords]
 		clear(inst)
-		copy(inst[:shader.MaxInstanceData], op.InstanceData(0))
+		copy(inst[:interp.MaxInstanceData], op.InstanceData(0))
 		_, size := op.InstanceRect(0)
 		for k, v := range [4]float32{float32(op.Instance), size[0], size[1], 1} {
-			inst[shader.MaxInstanceData+k] = math.Float32bits(v)
+			inst[interp.MaxInstanceData+k] = math.Float32bits(v)
 		}
 		x.in.Uniforms = x.words
 	}
 }
 
 func (x *pixels) Color(px, py float32, b *scene.BackdropImage) [4]float32 {
+	if x.prog == nil {
+		return [4]float32{}
+	}
 	if x.backdrop && b != nil {
-		x.bd.Do(func() { x.in.Images[shader.BackdropImage] = backdropTexels{b} })
+		x.bd.Do(func() { x.in.Images[interp.BackdropImage] = backdropTexels{b} })
 	}
 	c, ok := x.prog.Color(&x.in, [4]float32{px, py, 0, 1}, (px-x.rect.X)/x.scale, (py-x.rect.Y)/x.scale)
 	if !ok {

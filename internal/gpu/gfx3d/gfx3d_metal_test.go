@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 func TestBuiltinSourcesIntegrity(t *testing.T) {
@@ -82,7 +82,7 @@ func TestBuiltinSourcesIntegrity(t *testing.T) {
 }
 
 func TestCustomShaderShellAssembly(t *testing.T) {
-	shWithU := scene.NewShader3D(scene.Shader3DSpec{
+	shWithU := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLUniforms: `cbuffer UserUniforms : register(b3) { float U_t : packoffset(c0.x); };`,
 		HLSLDisplace: `float3 _user_displace(VertCtx3D v) { return v.worldPos + v.worldNormal * sin(U_t); }`,
 		HLSLSurface:  `float4 _user_surface(SurfCtx3D ctx) { return float4(_amEvalPBR(ctx, float3(1,1,1), 0.3, 0.2, ctx.worldNormal), 1.0); }`,
@@ -94,7 +94,7 @@ func TestCustomShaderShellAssembly(t *testing.T) {
 		GLSLSurface:  `vec4 _user_surface(SurfCtx3D ctx) { return vec4(_amEvalPBR(ctx, vec3(1.0), 0.3, 0.2, ctx.worldNormal), 1.0); }`,
 		HasDisplace:  true, HasSurface: true, UniformSize: 16,
 	})
-	shNoU := scene.NewShader3D(scene.Shader3DSpec{
+	shNoU := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLSurface: `float4 _user_surface(SurfCtx3D ctx) { return float4(1,1,1,1); }`,
 		MSLSurface:  `inline float4 _user_surface(_AM_PS_PARAMS, SurfCtx3D ctx) { return float4(1.0f); }`,
 		GLSLSurface: `vec4 _user_surface(SurfCtx3D ctx) { return vec4(1.0); }`,

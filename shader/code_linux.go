@@ -3,28 +3,25 @@
 package shader
 
 import (
-	"bytes"
 	"log"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/vulkan"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shader"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir/spirv"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/glslgen"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/ir"
 )
 
-func code(p *shaderir.Program, fx *scene.Effect) ([]int, int) {
-	stub := vulkan.ShaderEffectStub()
-	o := spirv.Options{Instance: shader.InstanceUniform}
-	words, err := spirv.Effect(p, stub, o)
+func code(mod *ir.Module, fx *scene.Effect) {
+	em := glslgen.Emit2D(mod)
+	fx.GLSL = em.GLSL
+	spv, err := vulkan.CompileEffect(em.GLSL)
 	if err == nil {
-		o.Demote = true
-		if demoted, err := spirv.Effect(p, stub, o); err == nil && !bytes.Equal(spirv.Bytes(demoted), spirv.Bytes(words)) && vulkan.Demote() {
-			words = demoted
-		}
-		fx.SPIRV.Compiled = spirv.Bytes(words)
+		fx.SPIRV.Compiled = spv
 	} else {
 		log.Printf("haruhikage: shader: SPIR-V: %v", err)
 	}
-	return spirv.UniformLanes(p)
+	fx.Shader = &scene.ShaderLayout{
+		Lanes: em.Lanes,
+		Size:  em.Size,
+	}
 }

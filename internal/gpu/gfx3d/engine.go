@@ -6,7 +6,9 @@ import (
 	"weak"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
+	"github.com/AnonTokyoLabs/haruhikage/internal/adt"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 // Driver abstracts the minimal GPU primitives needed by Engine so D3D11, Metal,
@@ -17,24 +19,24 @@ type Driver interface {
 
 	EnsureMainRT(w, h, msaa int) error
 	EnsurePostRT(kind TargetKind, w, h int) error
-	EnsureShadowRT(size int, kind scene.ShadowType3D) error
+	EnsureShadowRT(size int, kind scene3d.ShadowType) error
 
-	UploadStaticMesh(mesh *scene.Mesh3D) (handle any, err error)
-	UploadDynamicMesh(prev any, mesh *scene.Mesh3D, sameMeshID bool) (handle any, err error)
+	UploadStaticMesh(mesh *scene3d.Mesh) (handle any, err error)
+	UploadDynamicMesh(prev any, mesh *scene3d.Mesh, sameMeshID bool) (handle any, err error)
 	FreeMesh(handle any, dynamic bool)
 
-	CreateCustomShader(sh *scene.Shader3D) (handle any, err error)
-	EnsureCustomShadowPS(handle any, sh *scene.Shader3D, isVSM bool) error
+	CreateCustomShader(sh *scene3d.Shader) (handle any, err error)
+	EnsureCustomShadowPS(handle any, sh *scene3d.Shader, isVSM bool) error
 	FreeCustomShader(handle any)
 
-	BuildIBL(env *scene.EnvMap3D, needBRDF bool) (handle any, err error)
+	BuildIBL(env *scene3d.EnvMap, needBRDF bool) (handle any, err error)
 	FreeIBL(handle any)
 
-	UploadInstances(total int, write func(dst []scene.Instance3D)) error
+	UploadInstances(total int, write func(dst []scene3d.Instance)) error
 	BeginFrame(frame *CBFrame, lights *CBLights) error
 	EndFrame()
 
-	BeginPass(kind PassKind, w, h int, clearLinear [4]float32, shadowType scene.ShadowType3D, shadowActive bool, ibl any) error
+	BeginPass(kind PassKind, w, h int, clearLinear [4]float32, shadowType scene3d.ShadowType, shadowActive bool, ibl any) error
 	DrawBatch(kind PassKind, b *BatchDraw) error
 	DrawSkybox() error
 	EndPass(kind PassKind) error
@@ -48,7 +50,7 @@ type meshEntry struct {
 	hasTangent bool
 	lastMeshID uint64
 	lastFrame  uint64
-	source     weak.Pointer[scene.Mesh3D]
+	source     weak.Pointer[scene3d.Mesh]
 }
 
 type shaderEntry struct {
@@ -61,7 +63,7 @@ type iblEntry struct {
 	handle    any
 	maxMip    float32
 	lastFrame uint64
-	source    weak.Pointer[scene.EnvMap3D]
+	source    weak.Pointer[scene3d.EnvMap]
 }
 
 // Engine owns platform-independent 3D resource caches, RT size tracking,
@@ -78,7 +80,7 @@ type Engine struct {
 	rtW, rtH, rtMSAA int
 	postSize         [5][2]int // indexed by TargetKind
 	shadowSize       int
-	shadowType       scene.ShadowType3D
+	shadowType       scene3d.ShadowType
 
 	gpuMeshes     []*meshEntry
 	gpuShaders    []*shaderEntry
@@ -122,24 +124,24 @@ func (e *Engine) ResetTargets() {
 	e.rtW, e.rtH, e.rtMSAA = 0, 0, 0
 	e.postSize = [5][2]int{}
 	e.shadowSize = 0
-	e.shadowType = scene.ShadowNone
+	e.shadowType = scene3d.ShadowNone
 }
 
 // Sweep evicts stale or garbage-collected meshes, dynamic meshes, IBLs, and custom shaders.
 func (e *Engine) Sweep(frame, keep uint64) {
-	Sweep(e.meshes,
+	adt.Sweep(e.meshes,
 		func(m *meshEntry) bool { return m.source.Value() == nil || frame-m.lastFrame > keep },
 		func(m *meshEntry) { e.drv.FreeMesh(m.handle, false) },
 	)
-	Sweep(e.dynMeshes,
+	adt.Sweep(e.dynMeshes,
 		func(m *meshEntry) bool { return frame-m.lastFrame > keep },
 		func(m *meshEntry) { e.drv.FreeMesh(m.handle, true) },
 	)
-	Sweep(e.ibls,
+	adt.Sweep(e.ibls,
 		func(b *iblEntry) bool { return b.source.Value() == nil || frame-b.lastFrame > keep },
 		func(b *iblEntry) { e.drv.FreeIBL(b.handle) },
 	)
-	Sweep(e.customShaders,
+	adt.Sweep(e.customShaders,
 		func(s *shaderEntry) bool { return frame-s.lastFrame > keep },
 		func(s *shaderEntry) { e.drv.FreeCustomShader(s.handle) },
 	)
@@ -167,7 +169,7 @@ func (e *Engine) Release() {
 	e.ResetTargets()
 }
 
-func (e *Engine) ensureMesh(mesh *scene.Mesh3D, frame uint64) (*meshEntry, error) {
+func (e *Engine) ensureMesh(mesh *scene3d.Mesh, frame uint64) (*meshEntry, error) {
 	if mesh == nil || len(mesh.Vertices) == 0 || len(mesh.Indices) == 0 {
 		return nil, nil
 	}
@@ -213,7 +215,7 @@ func (e *Engine) ensureMesh(mesh *scene.Mesh3D, frame uint64) (*meshEntry, error
 	return me, nil
 }
 
-func (e *Engine) ensureCustomShader(sh *scene.Shader3D, frame uint64) (*shaderEntry, error) {
+func (e *Engine) ensureCustomShader(sh *scene3d.Shader, frame uint64) (*shaderEntry, error) {
 	if sh == nil {
 		return nil, nil
 	}
@@ -230,7 +232,7 @@ func (e *Engine) ensureCustomShader(sh *scene.Shader3D, frame uint64) (*shaderEn
 	return se, nil
 }
 
-func (e *Engine) ensureIBL(env *scene.EnvMap3D, frame uint64) (*iblEntry, error) {
+func (e *Engine) ensureIBL(env *scene3d.EnvMap, frame uint64) (*iblEntry, error) {
 	if env == nil || env.W <= 0 || env.H <= 0 || len(env.RGBA32F) < env.W*env.H*4 {
 		return nil, nil
 	}
@@ -360,7 +362,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 			ShaderID: shID, MeshID: d.Mesh.ID(), MatKind: d.Material.Kind,
 			Side: d.Material.Side, DepthW: d.Material.DepthWrite, DepthT: d.Material.DepthTest,
 		}
-		if d.Material.Transparent || d.Material.Blending != scene.BlendingNormal {
+		if d.Material.Transparent || d.Material.Blending != scene3d.BlendingNormal {
 			e.transOrder = append(e.transOrder, item)
 		} else {
 			e.opaqueOrder = append(e.opaqueOrder, item)
@@ -368,7 +370,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 	}
 
 	var ibl *iblEntry
-	if s3.EnvMap != nil && (s3.EnvPreset == scene.EnvHDRI || s3.EnvPreset == scene.EnvRoom || s3.EnvPreset == scene.EnvNone) {
+	if s3.EnvMap != nil && (s3.EnvPreset == scene3d.EnvHDRI || s3.EnvPreset == scene3d.EnvRoom || s3.EnvPreset == scene3d.EnvNone) {
 		var err error
 		if ibl, err = e.ensureIBL(s3.EnvMap, frame); err != nil {
 			return err
@@ -394,7 +396,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 	e.opaqueBatches = BuildBatches(s3.Draws, e.opaqueOrder, e.opaqueBatches)
 	e.transBatches = BuildBatches(s3.Draws, e.transOrder, e.transBatches)
 
-	shadowActive := s3.Lights.Shadow.Enabled && s3.Lights.Shadow.Type != scene.ShadowNone && s3.Lights.DirCount > 0
+	shadowActive := s3.Lights.Shadow.Enabled && s3.Lights.Shadow.Type != scene3d.ShadowNone && s3.Lights.DirCount > 0
 	shadowExtra := 0
 	if shadowActive {
 		e.shadowOrder, e.shadowBatches, shadowExtra = BuildShadowBatches(
@@ -406,7 +408,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 		e.shadowBatches = e.shadowBatches[:0]
 	}
 
-	if err := e.drv.UploadInstances(totalInst+shadowExtra, func(dst []scene.Instance3D) {
+	if err := e.drv.UploadInstances(totalInst+shadowExtra, func(dst []scene3d.Instance) {
 		PackInstances(dst, s3.Draws, e.opaqueOrder, e.opaqueBatches, e.transOrder, e.transBatches, e.shadowOrder, e.shadowBatches, e.instOffsets)
 	}); err != nil {
 		return err
@@ -437,7 +439,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 
 	// Pass 1: Shadow Map (PCF or VSM + separable Gaussian blur).
 	if shadowActive {
-		isVSM := s3.Lights.Shadow.Type == scene.ShadowVSM
+		isVSM := s3.Lights.Shadow.Type == scene3d.ShadowVSM
 		passKind := PassShadowPCF
 		if isVSM {
 			passKind = PassShadowVSM
@@ -453,7 +455,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 			if gm == nil || sb.InstCount == 0 {
 				continue
 			}
-			idxStart, idxCount := DrawIndexRange(d, gm.indexCount)
+			idxStart, idxCount := d.IndexRange()
 			if idxCount == 0 {
 				continue
 			}
@@ -527,7 +529,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 			if gm == nil || b.InstCount == 0 {
 				continue
 			}
-			idxStart, idxCount := DrawIndexRange(d, gm.indexCount)
+			idxStart, idxCount := d.IndexRange()
 			if idxCount == 0 {
 				continue
 			}
@@ -567,7 +569,7 @@ func (e *Engine) Draw(w, h int, s3 *scene.Scene3D, frame uint64) error {
 	if err := drawGroup(e.opaqueBatches, false); err != nil {
 		fwdErr = err
 	}
-	if fwdErr == nil && s3.EnvBackground && envPreset != scene.EnvNone {
+	if fwdErr == nil && s3.EnvBackground && envPreset != scene3d.EnvNone {
 		fwdErr = e.drv.DrawSkybox()
 	}
 	if fwdErr == nil {

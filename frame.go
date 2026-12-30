@@ -125,22 +125,22 @@ func (f Frame) Sequence(from, count int, fn func(f Frame)) {
 }
 
 // Interpolate maps f.Exact() from keyframe times in to values out.
-func (f Frame) Interpolate(in, out []float64, o ...Interpolation) float64 {
-	return Interpolate(f.Exact(), in, out, o...)
+func (f Frame) Interpolate(in, out []float64, o ...curve.Interpolation) float64 {
+	return curve.Interpolate(f.Exact(), in, out, o...)
 }
 
 // InterpolateColor maps f.Exact() from keyframe times in to colors out.
-func (f Frame) InterpolateColor(in []float64, out []Color, o ...Interpolation) Color {
+func (f Frame) InterpolateColor(in []float64, out []Color, o ...curve.Interpolation) Color {
 	return InterpolateColor(f.Exact(), in, out, o...)
 }
 
 // Spring evaluates a damped spring starting at frame 0 of f.
-func (f Frame) Spring(o SpringOptions) float64 {
+func (f Frame) Spring(o curve.SpringOptions) float64 {
 	return o.Progress(f.Time())
 }
 
 // SpringIn evaluates a damped spring scaled to settle in exactly frames frames.
-func (f Frame) SpringIn(o SpringOptions, frames int) float64 {
+func (f Frame) SpringIn(o curve.SpringOptions, frames int) float64 {
 	if frames <= 0 {
 		return 1
 	}
@@ -149,37 +149,31 @@ func (f Frame) SpringIn(o SpringOptions, frames int) float64 {
 	return o.Progress(t)
 }
 
-// Extrapolate controls Interpolate behavior outside [in[0], in[last]].
-type Extrapolate = curve.Extrapolate
-
-const (
-	Clamp               = curve.Clamp
-	Extend              = curve.Extend
-	IdentityExtrapolate = curve.IdentityExtrapolate
-)
-
-// Interpolation configures easing and boundary extrapolation for Interpolate.
-type Interpolation = curve.Interpolation
-
-// Interpolate maps x from strictly increasing inputs in to matching outputs out.
-func Interpolate(x float64, in, out []float64, o ...Interpolation) float64 {
-	return curve.Interpolate(x, in, out, o...)
-}
-
-// InterpolateColor maps x from in to colors out, mixing in sRGB and clamping outside in.
-func InterpolateColor(x float64, in []float64, out []Color, o ...Interpolation) Color {
-	if len(in) < 2 || len(in) != len(out) {
+func interpolateColorIdx(x float64, in []float64, n int, o ...curve.Interpolation) (int, float32) {
+	if len(in) < 2 || len(in) != n {
 		panic("haruhikage: InterpolateColor takes as many inputs as outputs, two at least")
 	}
 	idx := make([]float64, len(in))
 	for i := range idx {
 		idx[i] = float64(i)
 	}
-	var opt Interpolation
+	var opt curve.Interpolation
 	if len(o) > 0 {
 		opt = o[0]
 	}
-	p := Interpolate(x, in, idx, Interpolation{Easing: opt.Easing})
-	i := min(int(p), len(out)-2)
-	return out[i].Mix(out[i+1], float32(p-float64(i)))
+	p := curve.Interpolate(x, in, idx, curve.Interpolation{Easing: opt.Easing})
+	i := max(0, min(int(p), n-2))
+	return i, float32(p - float64(i))
+}
+
+// InterpolateColor maps x from in to colors out, mixing in sRGB and clamping outside in.
+func InterpolateColor(x float64, in []float64, out []Color, o ...curve.Interpolation) Color {
+	i, t := interpolateColorIdx(x, in, len(out), o...)
+	return out[i].Mix(out[i+1], t)
+}
+
+// InterpolateColorOklab maps x from in to colors out, mixing in Oklab and clamping outside in.
+func InterpolateColorOklab(x float64, in []float64, out []Color, o ...curve.Interpolation) Color {
+	i, t := interpolateColorIdx(x, in, len(out), o...)
+	return out[i].MixOklab(out[i+1], t)
 }

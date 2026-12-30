@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/lin"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 // Stats3D reports GPU 3D resource allocation and batching counts for tests.
@@ -55,9 +57,9 @@ func Run3DTests(t *testing.T, b Backend3D) {
 	t.Run("ToonEdgeAndDynamicSubMesh", func(t *testing.T) { test3DToonEdgeAndDynamicSubMesh(t, b) })
 }
 
-func makeUnitQuadMesh3D(size float32) *scene.Mesh3D {
+func makeUnitQuadMesh3D(size float32) *scene3d.Mesh {
 	h := size * 0.5
-	return scene.NewMesh3D([]scene.Vertex3D{
+	return scene3d.NewMesh([]scene3d.Vertex{
 		{Pos: [3]float32{-h, -h, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 0}},
 		{Pos: [3]float32{h, -h, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 0}},
 		{Pos: [3]float32{h, h, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 1}},
@@ -65,8 +67,8 @@ func makeUnitQuadMesh3D(size float32) *scene.Mesh3D {
 	}, nil, []uint32{0, 1, 2, 0, 2, 3})
 }
 
-func makeSphereMesh3D(r float32, wSeg, hSeg int) *scene.Mesh3D {
-	verts := make([]scene.Vertex3D, 0, (wSeg+1)*(hSeg+1))
+func makeSphereMesh3D(r float32, wSeg, hSeg int) *scene3d.Mesh {
+	verts := make([]scene3d.Vertex, 0, (wSeg+1)*(hSeg+1))
 	idx := make([]uint32, 0, wSeg*hSeg*6)
 	for iy := 0; iy <= hSeg; iy++ {
 		v := float32(iy) / float32(hSeg)
@@ -77,7 +79,7 @@ func makeSphereMesh3D(r float32, wSeg, hSeg int) *scene.Mesh3D {
 			nx := float32(-math.Cos(theta) * math.Sin(phi))
 			ny := float32(math.Cos(phi))
 			nz := float32(math.Sin(theta) * math.Sin(phi))
-			verts = append(verts, scene.Vertex3D{
+			verts = append(verts, scene3d.Vertex{
 				Pos: [3]float32{nx * r, ny * r, nz * r}, Normal: [3]float32{nx, ny, nz}, UV: [2]float32{u, 1 - v},
 			})
 		}
@@ -90,65 +92,20 @@ func makeSphereMesh3D(r float32, wSeg, hSeg int) *scene.Mesh3D {
 			idx = append(idx, a, c, b, b, c, c+1)
 		}
 	}
-	return scene.NewMesh3D(verts, nil, idx)
+	return scene3d.NewMesh(verts, nil, idx)
 }
 
-func translateInst3D(x, y, z float32) scene.Instance3D {
-	return scene.Instance3D{
+func translateInst3D(x, y, z float32) scene3d.Instance {
+	return scene3d.Instance{
 		World: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1},
 		Color: [4]float32{1, 1, 1, 1},
 	}
 }
 
-func perspectiveRHGL(fovDeg, aspect, near, far float32) [16]float32 {
-	f := float32(1.0 / math.Tan(float64(fovDeg)*math.Pi/360.0))
-	nf := 1.0 / (near - far)
-	return [16]float32{
-		f / aspect, 0, 0, 0,
-		0, f, 0, 0,
-		0, 0, (far + near) * nf, -1,
-		0, 0, 2 * far * near * nf, 0,
-	}
-}
-
-func orthoRHGL(left, right, bottom, top, near, far float32) [16]float32 {
-	rl, tb, fn := 1.0/(right-left), 1.0/(top-bottom), 1.0/(far-near)
-	return [16]float32{
-		2 * rl, 0, 0, 0,
-		0, 2 * tb, 0, 0,
-		0, 0, -2 * fn, 0,
-		-(right + left) * rl, -(top + bottom) * tb, -(far + near) * fn, 1,
-	}
-}
-
-func lookAtRH(eye, target, up [3]float32) [16]float32 {
-	sub := func(a, b [3]float32) [3]float32 { return [3]float32{a[0] - b[0], a[1] - b[1], a[2] - b[2]} }
-	cross := func(a, b [3]float32) [3]float32 {
-		return [3]float32{a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]}
-	}
-	dot := func(a, b [3]float32) float32 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] }
-	norm := func(v [3]float32) [3]float32 {
-		l := float32(math.Sqrt(float64(dot(v, v))))
-		if l < 1e-6 {
-			return [3]float32{0, 0, 1}
-		}
-		return [3]float32{v[0] / l, v[1] / l, v[2] / l}
-	}
-	z := norm(sub(eye, target))
-	x := norm(cross(up, z))
-	y := cross(z, x)
-	return [16]float32{
-		x[0], y[0], z[0], 0,
-		x[1], y[1], z[1], 0,
-		x[2], y[2], z[2], 0,
-		-dot(x, eye), -dot(y, eye), -dot(z, eye), 1,
-	}
-}
-
-func defaultCam3D(ex, ey, ez, aspect float32) scene.Camera3D {
-	return scene.Camera3D{
-		View:     lookAtRH([3]float32{ex, ey, ez}, [3]float32{0, 0, 0}, [3]float32{0, 1, 0}),
-		Proj:     perspectiveRHGL(45, aspect, 0.1, 100),
+func defaultCam3D(ex, ey, ez, aspect float32) scene3d.Camera {
+	return scene3d.Camera{
+		View:     lin.LookAtRH(lin.Vec3{ex, ey, ez}, lin.Vec3{0, 0, 0}, lin.Vec3{0, 1, 0}),
+		Proj:     lin.PerspectiveRHGL(45, aspect, 0.1, 100),
 		Position: [3]float32{ex, ey, ez},
 		Near:     0.1, Far: 100, GLDepth: true,
 	}
@@ -178,9 +135,9 @@ func wrapCanvas3D(cv *scene.Image) *scene.Scene {
 	}
 }
 
-func render3D(t *testing.T, sess Session3D, s3d *scene.Scene3D) ([]byte, int) {
+func render3D(t *testing.T, sess Session3D, w, h int, s3d *scene.Scene3D) ([]byte, int) {
 	t.Helper()
-	cv := scene.NewCanvas3D(s3d.Width, s3d.Height)
+	cv := scene.NewCanvas3D(w, h)
 	cv.Scene3D = s3d
 	pix, stride, err := sess.Draw(wrapCanvas3D(cv))
 	if err != nil {
@@ -228,28 +185,28 @@ func test3DDepthBufferOcclusion(t *testing.T, b Backend3D) {
 	defer sess.Close()
 
 	quad := makeUnitQuadMesh3D(2.0)
-	pix, stride := render3D(t, sess, &scene.Scene3D{
-		Width: w, Height: h, MSAA: 4,
+	pix, stride := render3D(t, sess, w, h, &scene.Scene3D{
+		MSAA: 4,
 		ClearColor:  [4]float32{0, 0, 0, 1},
-		ToneMapping: scene.ToneMappingNone,
+		ToneMapping: scene3d.ToneMappingNone,
 		Exposure:    1,
 		Camera:      defaultCam3D(0, 0, 5, 1),
 		Draws: []scene.DrawCmd3D{
 			{
 				Mesh: quad,
 				Material: scene.Material3D{
-					Kind: scene.MaterialBasic, Color: [4]float32{1, 0, 0, 1},
-					Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialBasic, Color: [4]float32{1, 0, 0, 1},
+					Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				},
-				Instances: []scene.Instance3D{translateInst3D(0, 0, 1)},
+				Instances: []scene3d.Instance{translateInst3D(0, 0, 1)},
 			},
 			{
 				Mesh: quad,
 				Material: scene.Material3D{
-					Kind: scene.MaterialBasic, Color: [4]float32{0, 0, 1, 1},
-					Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialBasic, Color: [4]float32{0, 0, 1, 1},
+					Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				},
-				Instances: []scene.Instance3D{translateInst3D(0, 0, -1)},
+				Instances: []scene3d.Instance{translateInst3D(0, 0, -1)},
 			},
 		},
 	})
@@ -276,8 +233,8 @@ func test3DSoftShadowsAndAlphaTest(t *testing.T, b Backend3D) {
 
 	for _, tc := range []struct {
 		name string
-		kind scene.ShadowType3D
-	}{{"PCF", scene.ShadowPCF}, {"VSM", scene.ShadowVSM}} {
+		kind scene3d.ShadowType
+	}{{"PCF", scene3d.ShadowPCF}, {"VSM", scene3d.ShadowVSM}} {
 		t.Run(tc.name, func(t *testing.T) {
 			sess := b.NewSession(t, w, h)
 			defer sess.Close()
@@ -286,26 +243,26 @@ func test3DSoftShadowsAndAlphaTest(t *testing.T, b Backend3D) {
 			lightTarget := [3]float32{0, 0, -2}
 			lLen := float32(math.Hypot(3, 10))
 			lightDir := [3]float32{3 / lLen, 0, 10 / lLen}
-			lightVP := scene.MulMat4Col(orthoRHGL(-6, 6, -6, 6, 1, 25), lookAtRH(lightPos, lightTarget, [3]float32{0, 1, 0}))
+			lightVP := lin.OrthoRHGL(-6, 6, -6, 6, 1, 25).Mul(lin.LookAtRH(lightPos, lightTarget, lin.Vec3{0, 1, 0}))
 			camPos := [3]float32{-1.8, 0, 6}
 			camTarget := [3]float32{-0.3, 0, -2}
 
 			s3d := &scene.Scene3D{
-				Width: w, Height: h, MSAA: 4,
+				MSAA: 4,
 				ClearColor:  [4]float32{0.05, 0.05, 0.08, 1},
-				ToneMapping: scene.ToneMappingNone, Exposure: 1, EnvPreset: scene.EnvNone,
-				Camera: scene.Camera3D{
-					View: lookAtRH(camPos, camTarget, [3]float32{0, 1, 0}),
-					Proj: perspectiveRHGL(45, 1, 0.1, 100), Position: camPos,
+				ToneMapping: scene3d.ToneMappingNone, Exposure: 1, EnvPreset: scene3d.EnvNone,
+				Camera: scene3d.Camera{
+					View: lin.LookAtRH(camPos, camTarget, lin.Vec3{0, 1, 0}),
+					Proj: lin.PerspectiveRHGL(45, 1, 0.1, 100), Position: camPos,
 					Near: 0.1, Far: 100, GLDepth: true,
 				},
-				Lights: scene.LightRig3D{
+				Lights: scene3d.LightRig{
 					Ambient:  [4]float32{0.18, 0.18, 0.18, 1},
 					DirCount: 1,
-					DirLights: [4]scene.DirLight3D{{
+					DirLights: [4]scene3d.DirLight{{
 						Dir: lightDir, Color: [4]float32{1, 1, 1, 0.85},
 					}},
-					Shadow: scene.ShadowConfig3D{
+					Shadow: scene3d.ShadowConfig{
 						Enabled: true, Type: tc.kind, LightIndex: 0, MapSize: 1024,
 						Radius: 3.0, Bias: 0.002, NormalBias: 0.02,
 						LightViewProj: lightVP, GLDepth: true,
@@ -315,25 +272,25 @@ func test3DSoftShadowsAndAlphaTest(t *testing.T, b Backend3D) {
 					{
 						Mesh: makeUnitQuadMesh3D(10.0), ReceiveShadow: true,
 						Material: scene.Material3D{
-							Kind: scene.MaterialPBR, Color: [4]float32{0.9, 0.9, 0.9, 1}, Roughness: 0.95,
-							Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+							Kind: scene3d.MaterialPBR, Color: [4]float32{0.9, 0.9, 0.9, 1}, Roughness: 0.95,
+							Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 						},
-						Instances: []scene.Instance3D{translateInst3D(0, 0, -2)},
+						Instances: []scene3d.Instance{translateInst3D(0, 0, -2)},
 					},
 					{
 						Mesh: makeUnitQuadMesh3D(2.4), CastShadow: true,
 						Material: scene.Material3D{
-							Kind: scene.MaterialBasic, Color: [4]float32{1, 1, 1, 1}, AlphaTest: 0.5,
-							Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+							Kind: scene3d.MaterialBasic, Color: [4]float32{1, 1, 1, 1}, AlphaTest: 0.5,
+							Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 							Map: scene.TextureSlot3D{Image: ringImg, FlipY: true, SRGB: true},
 						},
-						Instances: []scene.Instance3D{translateInst3D(1.5, 0, 3)},
+						Instances: []scene3d.Instance{translateInst3D(1.5, 0, 3)},
 					},
 				},
 			}
-			pix, stride := render3D(t, sess, s3d)
+			pix, stride := render3D(t, sess, w, h, s3d)
 
-			vp := scene.MulMat4Col(scene.RemapGLToZO(s3d.Camera.Proj), s3d.Camera.View)
+			vp := lin.Mat4(s3d.Camera.Proj).RemapGLToZO().Mul(s3d.Camera.View)
 			lumaAtWorld := func(wx, wy, wz float32) int {
 				cx := vp[0]*wx + vp[4]*wy + vp[8]*wz + vp[12]
 				cy := vp[1]*wx + vp[5]*wy + vp[9]*wz + vp[13]
@@ -383,18 +340,18 @@ func test3D2DStateIsolation(t *testing.T, b Backend3D) {
 
 	cv3d := scene.NewCanvas3D(w, h)
 	cv3d.Scene3D = &scene.Scene3D{
-		Width: w, Height: h, MSAA: 4,
+		MSAA: 4,
 		ClearColor:  [4]float32{0, 0, 0, 0},
-		ToneMapping: scene.ToneMappingNone, Exposure: 1,
+		ToneMapping: scene3d.ToneMappingNone, Exposure: 1,
 		Camera: defaultCam3D(0, 0, 5, 1),
 		Draws: []scene.DrawCmd3D{{
 			Mesh: makeUnitQuadMesh3D(2.6),
 			Material: scene.Material3D{
-				Kind: scene.MaterialBasic, Color: [4]float32{1, 1, 1, 1},
-				Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+				Kind: scene3d.MaterialBasic, Color: [4]float32{1, 1, 1, 1},
+				Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				Map: scene.TextureSlot3D{Image: texCanvas, FlipY: true, SRGB: true},
 			},
-			Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+			Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 		}},
 	}
 	root := &scene.Scene{
@@ -443,7 +400,7 @@ func test3DPBRIBLAndZeroBufferChurn(t *testing.T, b Backend3D) {
 			}
 		}
 	}
-	envMap := scene.NewEnvMap3D(16, 8, hdr)
+	envMap := scene3d.NewEnvMap(16, 8, hdr)
 	quad := makeUnitQuadMesh3D(1.8)
 	cv := scene.NewCanvas3D(w, h)
 	root := wrapCanvas3D(cv)
@@ -451,31 +408,31 @@ func test3DPBRIBLAndZeroBufferChurn(t *testing.T, b Backend3D) {
 	var warm Stats3D
 	for frame := range 30 {
 		cv.Scene3D = &scene.Scene3D{
-			Width: w, Height: h, MSAA: 4,
-			ClearColor: [4]float32{0.05, 0.05, 0.08, 1}, ToneMapping: scene.ToneMappingNeutral, Exposure: 1,
-			EnvPreset: scene.EnvHDRI, EnvMap: envMap, EnvIntensity: 1, EnvBackground: true,
+			MSAA: 4,
+			ClearColor: [4]float32{0.05, 0.05, 0.08, 1}, ToneMapping: scene3d.ToneMappingNeutral, Exposure: 1,
+			EnvPreset: scene3d.EnvHDRI, EnvMap: envMap, EnvIntensity: 1, EnvBackground: true,
 			Camera: defaultCam3D(0, 0, 5, 1),
-			Lights: scene.LightRig3D{
+			Lights: scene3d.LightRig{
 				DirCount:  1,
-				DirLights: [4]scene.DirLight3D{{Dir: [3]float32{0.4, 0.7, 0.6}, Color: [4]float32{1, 0.95, 0.9, 1.5}}},
+				DirLights: [4]scene3d.DirLight{{Dir: [3]float32{0.4, 0.7, 0.6}, Color: [4]float32{1, 0.95, 0.9, 1.5}}},
 			},
 			Draws: []scene.DrawCmd3D{
 				{
 					Mesh: quad,
 					Material: scene.Material3D{
-						Kind: scene.MaterialPBR, Color: [4]float32{0.8, 0.85, 0.95, 1},
+						Kind: scene3d.MaterialPBR, Color: [4]float32{0.8, 0.85, 0.95, 1},
 						Roughness: 0.15, Metalness: 0.7, Clearcoat: 1, ClearcoatRoughness: 0.05,
-						Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+						Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(float32(frame)*0.01, 0, 0)},
+					Instances: []scene3d.Instance{translateInst3D(float32(frame)*0.01, 0, 0)},
 				},
 				{
 					Mesh: quad,
 					Material: scene.Material3D{
-						Kind: scene.MaterialBasic, Color: [4]float32{1, 0.2, 0.4, 0.5},
-						Transparent: true, Side: scene.SideDouble, DepthTest: true, DepthWrite: false,
+						Kind: scene3d.MaterialBasic, Color: [4]float32{1, 0.2, 0.4, 0.5},
+						Transparent: true, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: false,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0, 0, 1.2)},
+					Instances: []scene3d.Instance{translateInst3D(0, 0, 1.2)},
 				},
 			},
 		}
@@ -506,32 +463,32 @@ func test3D1080pGPUTimingAndDeterminism(t *testing.T, b Backend3D) {
 	floor := makeUnitQuadMesh3D(24)
 	sphere := makeSphereMesh3D(0.95, 48, 32)
 	cube := makeUnitQuadMesh3D(0.35)
-	insts := make([]scene.Instance3D, 100)
+	insts := make([]scene3d.Instance, 100)
 	for i := range 100 {
 		ang := float64(i)/100.0*math.Pi*2 + 0.35
 		rad := 3.2 + math.Sin(float64(i)/100.0*math.Pi*6)*0.35
 		insts[i] = translateInst3D(float32(math.Cos(ang)*rad), 0.6, float32(math.Sin(ang)*rad))
 		insts[i].Color = [4]float32{0.35, 0.7, 0.95, 1}
 	}
-	lightVP := scene.MulMat4Col(orthoRHGL(-12, 12, -12, 12, 1, 36), lookAtRH([3]float32{6, 10, 9}, [3]float32{0, 0, 0}, [3]float32{0, 1, 0}))
+	lightVP := lin.OrthoRHGL(-12, 12, -12, 12, 1, 36).Mul(lin.LookAtRH(lin.Vec3{6, 10, 9}, lin.Vec3{0, 0, 0}, lin.Vec3{0, 1, 0}))
 
 	buildScene := func() (*scene.Scene, *scene.Image) {
 		cv := scene.NewCanvas3D(w, h)
 		cv.Scene3D = &scene.Scene3D{
-			Width: w, Height: h, MSAA: 4,
-			ClearColor: [4]float32{0.03, 0.04, 0.08, 1}, ToneMapping: scene.ToneMappingNeutral, Exposure: 1,
-			EnvPreset: scene.EnvRoom, EnvIntensity: 1,
+			MSAA: 4,
+			ClearColor: [4]float32{0.03, 0.04, 0.08, 1}, ToneMapping: scene3d.ToneMappingNeutral, Exposure: 1,
+			EnvPreset: scene3d.EnvRoom, EnvIntensity: 1,
 			Camera: defaultCam3D(0, 1.8, 7.2, float32(w)/float32(h)),
-			Lights: scene.LightRig3D{
+			Lights: scene3d.LightRig{
 				HemiSky: [4]float32{1, 0.97, 0.94, 0.55}, HemiGround: [4]float32{0.12, 0.16, 0.23, 0}, HemiDir: [3]float32{0, 1, 0},
 				DirCount:   1,
-				DirLights:  [4]scene.DirLight3D{{Dir: [3]float32{0.4, 0.68, 0.61}, Color: [4]float32{1, 1, 1, 1.7}}},
+				DirLights:  [4]scene3d.DirLight{{Dir: [3]float32{0.4, 0.68, 0.61}, Color: [4]float32{1, 1, 1, 1.7}}},
 				PointCount: 1,
-				PointLights: [8]scene.PointLight3D{{
+				PointLights: [8]scene3d.PointLight{{
 					Pos: [3]float32{2.2, 1.8, 1.5}, Color: [4]float32{0.96, 0.45, 0.71, 5}, Distance: 12, Decay: 2,
 				}},
-				Shadow: scene.ShadowConfig3D{
-					Enabled: true, Type: scene.ShadowPCF, LightIndex: 0,
+				Shadow: scene3d.ShadowConfig{
+					Enabled: true, Type: scene3d.ShadowPCF, LightIndex: 0,
 					MapSize: 2048, Radius: 2.5, Bias: 0.001, NormalBias: 0.02,
 					LightViewProj: lightVP, GLDepth: true,
 				},
@@ -540,25 +497,25 @@ func test3D1080pGPUTimingAndDeterminism(t *testing.T, b Backend3D) {
 				{
 					Mesh: floor, ReceiveShadow: true,
 					Material: scene.Material3D{
-						Kind: scene.MaterialPBR, Color: [4]float32{0.12, 0.16, 0.23, 1},
-						Roughness: 0.75, Metalness: 0.15, Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+						Kind: scene3d.MaterialPBR, Color: [4]float32{0.12, 0.16, 0.23, 1},
+						Roughness: 0.75, Metalness: 0.15, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0, -0.5, -2)},
+					Instances: []scene3d.Instance{translateInst3D(0, -0.5, -2)},
 				},
 				{
 					Mesh: sphere, CastShadow: true, ReceiveShadow: true,
 					Material: scene.Material3D{
-						Kind: scene.MaterialPBR, Color: [4]float32{0.88, 0.11, 0.28, 1},
+						Kind: scene3d.MaterialPBR, Color: [4]float32{0.88, 0.11, 0.28, 1},
 						Roughness: 0.07, Metalness: 0.15, Clearcoat: 1, ClearcoatRoughness: 0.04,
-						Side: scene.SideFront, DepthTest: true, DepthWrite: true,
+						Side: scene3d.SideFront, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0.8, 1.0, 0)},
+					Instances: []scene3d.Instance{translateInst3D(0.8, 1.0, 0)},
 				},
 				{
 					Mesh: cube, CastShadow: true, ReceiveShadow: true,
 					Material: scene.Material3D{
-						Kind: scene.MaterialPBR, Color: [4]float32{1, 1, 1, 1},
-						Roughness: 0.22, Metalness: 0.85, Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+						Kind: scene3d.MaterialPBR, Color: [4]float32{1, 1, 1, 1},
+						Roughness: 0.22, Metalness: 0.85, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					},
 					Instances: insts,
 				},
@@ -660,7 +617,7 @@ func test3DCustomShader(t *testing.T, b Backend3D) {
 	sess := b.NewSession(t, w, h)
 	defer sess.Close()
 
-	dispShader := scene.NewShader3D(scene.Shader3DSpec{
+	dispShader := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLUniforms: `
 cbuffer UserUniforms : register(b3) {
     float U_shift : packoffset(c0.x);
@@ -723,20 +680,20 @@ vec4 _user_surface(SurfCtx3D ctx) {
 	whitePix := bytes.Repeat([]byte{255}, 4*4*4)
 	whiteImg := scene.NewImageRGBA(4, 4, whitePix)
 	wall, caster := makeUnitQuadMesh3D(10.0), makeUnitQuadMesh3D(1.2)
-	lightProj := orthoRHGL(-5, 5, -5, 5, 1, 20)
-	lightVP := scene.MulMat4Col(lightProj, lookAtRH([3]float32{0, 0, 10}, [3]float32{0, 0, 0}, [3]float32{0, 1, 0}))
+	lightProj := lin.OrthoRHGL(-5, 5, -5, 5, 1, 20)
+	lightVP := lightProj.Mul(lin.LookAtRH(lin.Vec3{0, 0, 10}, lin.Vec3{0, 0, 0}, lin.Vec3{0, 1, 0}))
 
 	cv := scene.NewCanvas3D(w, h)
 	cv.Scene3D = &scene.Scene3D{
-		Width: w, Height: h, MSAA: 4,
-		ClearColor: [4]float32{0.05, 0.05, 0.05, 1}, ToneMapping: scene.ToneMappingNone, Exposure: 1, EnvPreset: scene.EnvNone,
+		MSAA: 4,
+		ClearColor: [4]float32{0.05, 0.05, 0.05, 1}, ToneMapping: scene3d.ToneMappingNone, Exposure: 1, EnvPreset: scene3d.EnvNone,
 		Camera: defaultCam3D(0, 0, 7, 1),
-		Lights: scene.LightRig3D{
+		Lights: scene3d.LightRig{
 			Ambient:   [4]float32{0.1, 0.1, 0.1, 1},
 			DirCount:  1,
-			DirLights: [4]scene.DirLight3D{{Dir: [3]float32{0, 0, 1}, Color: [4]float32{1, 1, 1, 2.0}}},
-			Shadow: scene.ShadowConfig3D{
-				Enabled: true, Type: scene.ShadowPCF, LightIndex: 0, MapSize: 512,
+			DirLights: [4]scene3d.DirLight{{Dir: [3]float32{0, 0, 1}, Color: [4]float32{1, 1, 1, 2.0}}},
+			Shadow: scene3d.ShadowConfig{
+				Enabled: true, Type: scene3d.ShadowPCF, LightIndex: 0, MapSize: 512,
 				Radius: 1.0, Bias: 0.002, NormalBias: 0.01, LightViewProj: lightVP, GLDepth: true,
 			},
 		},
@@ -744,19 +701,19 @@ vec4 _user_surface(SurfCtx3D ctx) {
 			{
 				Mesh: wall, ReceiveShadow: true,
 				Material: scene.Material3D{
-					Kind: scene.MaterialPBR, Color: [4]float32{0.8, 0.8, 0.8, 1}, Roughness: 0.9,
-					Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialPBR, Color: [4]float32{0.8, 0.8, 0.8, 1}, Roughness: 0.9,
+					Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				},
-				Instances: []scene.Instance3D{translateInst3D(0, 0, -2)},
+				Instances: []scene3d.Instance{translateInst3D(0, 0, -2)},
 			},
 			{
 				Mesh: caster, CastShadow: true,
 				Material: scene.Material3D{
-					Kind: scene.MaterialBasic, Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialBasic, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					Shader: dispShader, ShaderUniforms: uBuf,
 					ShaderTextures: [7]scene.TextureSlot3D{{Image: whiteImg, SRGB: true}},
 				},
-				Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+				Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 			},
 		},
 	}
@@ -771,7 +728,7 @@ vec4 _user_surface(SurfCtx3D ctx) {
 		t.Fatalf("displaced caster at (115,80) expected green custom surface, got (%d,%d,%d)", dr, dg, db)
 	}
 
-	cv.Scene3D.Lights.Shadow.LightViewProj = scene.MulMat4Col(lightProj, lookAtRH([3]float32{4, 0, 10}, [3]float32{0, 0, 0}, [3]float32{0, 1, 0}))
+	cv.Scene3D.Lights.Shadow.LightViewProj = lightProj.Mul(lin.LookAtRH(lin.Vec3{4, 0, 10}, lin.Vec3{0, 0, 0}, lin.Vec3{0, 1, 0}))
 	cv.Scene3D.Lights.DirLights[0].Dir = [3]float32{0.371, 0, 0.928}
 	pixSh, strideSh := draw3D(t, sess, root, cv, "angled shadow")
 	lr, _, _, _ := sampleBGRA3D(pixSh, strideSh, 25, 80)
@@ -780,7 +737,7 @@ vec4 _user_surface(SurfCtx3D ctx) {
 		t.Fatalf("displaced caster shadow did not shift onto wall: lit=(%d) vs shadow=(%d)", lr, sr)
 	}
 
-	cutoutPBR := scene.NewShader3D(scene.Shader3DSpec{
+	cutoutPBR := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLSurface: `
 float4 _user_surface(SurfCtx3D ctx) {
     float2 d = ctx.uv - float2(0.5, 0.5);
@@ -808,7 +765,7 @@ vec4 _user_surface(SurfCtx3D ctx) {
 }`,
 		HasSurface: true, UsesDiscard: true,
 	})
-	addGlow := scene.NewShader3D(scene.Shader3DSpec{
+	addGlow := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLSurface: `float4 _user_surface(SurfCtx3D ctx) { return float4(0.0, 0.4, 0.8, 0.8); }`,
 		MSLSurface:  `inline float4 _user_surface(_AM_PS_PARAMS, SurfCtx3D ctx) { return float4(0.0f, 0.4f, 0.8f, 0.8f); }`,
 		GLSLSurface: `vec4 _user_surface(SurfCtx3D ctx) { return vec4(0.0, 0.4, 0.8, 0.8); }`,
@@ -822,26 +779,26 @@ vec4 _user_surface(SurfCtx3D ctx) {
 		{
 			Mesh: wall, ReceiveShadow: true,
 			Material: scene.Material3D{
-				Kind: scene.MaterialPBR, Color: [4]float32{0.85, 0.85, 0.85, 1}, Roughness: 0.9,
-				Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+				Kind: scene3d.MaterialPBR, Color: [4]float32{0.85, 0.85, 0.85, 1}, Roughness: 0.9,
+				Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 			},
-			Instances: []scene.Instance3D{translateInst3D(0, 0, -2)},
+			Instances: []scene3d.Instance{translateInst3D(0, 0, -2)},
 		},
 		{
 			Mesh: makeUnitQuadMesh3D(2.0), CastShadow: true, ReceiveShadow: true,
 			Material: scene.Material3D{
-				Kind: scene.MaterialPBR, Side: scene.SideDouble, DepthTest: true, DepthWrite: true, Shader: cutoutPBR,
+				Kind: scene3d.MaterialPBR, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true, Shader: cutoutPBR,
 			},
-			Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+			Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 		},
 		{
 			Mesh: makeUnitQuadMesh3D(1.5),
 			Material: scene.Material3D{
-				Kind: scene.MaterialBasic, Side: scene.SideDouble,
-				Blending: scene.BlendingAdditive, Transparent: true,
+				Kind: scene3d.MaterialBasic, Side: scene3d.SideDouble,
+				Blending: scene3d.BlendingAdditive, Transparent: true,
 				DepthTest: true, DepthWrite: false, Wireframe: true, Shader: addGlow,
 			},
-			Instances: []scene.Instance3D{translateInst3D(-2.0, 0, 0.5)},
+			Instances: []scene3d.Instance{translateInst3D(-2.0, 0, 0.5)},
 		},
 	}
 	pix2, stride2 := draw3D(t, sess, root, cv, "custom PBR+discard+additive+wireframe")
@@ -866,7 +823,7 @@ vec4 _user_surface(SurfCtx3D ctx) {
 		}
 	}
 	splitImg := scene.NewImageRGBA(4, 4, splitPix)
-	uvShader := scene.NewShader3D(scene.Shader3DSpec{
+	uvShader := scene3d.NewShader(scene3d.ShaderSpec{
 		HLSLSurface: `float4 _user_surface(SurfCtx3D ctx) { return _amSampleTexPS_0(ctx.uv); }`,
 		MSLSurface:  `inline float4 _user_surface(_AM_PS_PARAMS, SurfCtx3D ctx) { return _amSampleTexPS_0(ctx.uv); }`,
 		TexCount:    1, HasSurface: true,
@@ -874,12 +831,12 @@ vec4 _user_surface(SurfCtx3D ctx) {
 	cv.Scene3D.Draws = []scene.DrawCmd3D{{
 		Mesh: makeUnitQuadMesh3D(3.0),
 		Material: scene.Material3D{
-			Kind: scene.MaterialBasic, Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+			Kind: scene3d.MaterialBasic, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 			Map:            scene.TextureSlot3D{Image: splitImg, FlipY: true, SRGB: true},
 			Shader:         uvShader,
 			ShaderTextures: [7]scene.TextureSlot3D{{Image: splitImg, FlipY: true, SRGB: true}},
 		},
-		Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+		Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 	}}
 	pix3, stride3 := draw3D(t, sess, root, cv, "custom FlipY orientation")
 	tr, _, tb, _ := sampleBGRA3D(pix3, stride3, 80, 62)
@@ -899,25 +856,25 @@ func test3DSupersampleAndBatching(t *testing.T, b Backend3D) {
 	quad := makeUnitQuadMesh3D(0.9)
 	cv := scene.NewCanvas3D(w, h)
 	cv.Scene3D = &scene.Scene3D{
-		Width: w, Height: h, MSAA: 4, Supersample: 2.0, Sharpen: 0.35,
-		ClearColor: [4]float32{0.05, 0.05, 0.08, 1}, ToneMapping: scene.ToneMappingNone, Exposure: 1, EnvPreset: scene.EnvNone,
+		MSAA: 4, Supersample: 2.0, Sharpen: 0.35,
+		ClearColor: [4]float32{0.05, 0.05, 0.08, 1}, ToneMapping: scene3d.ToneMappingNone, Exposure: 1, EnvPreset: scene3d.EnvNone,
 		Camera: defaultCam3D(0, 0, 6, 1),
 		Draws: []scene.DrawCmd3D{
 			{
 				Mesh: quad,
 				Material: scene.Material3D{
-					Kind: scene.MaterialBasic, Color: [4]float32{1, 0, 0, 1},
-					Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialBasic, Color: [4]float32{1, 0, 0, 1},
+					Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				},
-				Instances: []scene.Instance3D{translateInst3D(-1.2, 0, 0)},
+				Instances: []scene3d.Instance{translateInst3D(-1.2, 0, 0)},
 			},
 			{
 				Mesh: quad,
 				Material: scene.Material3D{
-					Kind: scene.MaterialBasic, Color: [4]float32{0, 1, 0, 1},
-					Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+					Kind: scene3d.MaterialBasic, Color: [4]float32{0, 1, 0, 1},
+					Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 				},
-				Instances: []scene.Instance3D{translateInst3D(1.2, 0, 0)},
+				Instances: []scene3d.Instance{translateInst3D(1.2, 0, 0)},
 			},
 		},
 	}
@@ -977,17 +934,17 @@ func test3DToonEdgeAndDynamicSubMesh(t *testing.T, b Backend3D) {
 	}
 	matcapImg := scene.NewImageRGBA(16, 16, matcapPix)
 
-	buildDualMesh := func(shiftY float32) *scene.Mesh3D {
-		var verts []scene.Vertex3D
+	buildDualMesh := func(shiftY float32) *scene3d.Mesh {
+		var verts []scene3d.Vertex
 		var tans [][4]float32
 		var idxs []uint32
 		addQuad := func(cx, cy, cz, half, edgeScale float32) {
 			base := uint32(len(verts))
 			verts = append(verts,
-				scene.Vertex3D{Pos: [3]float32{cx - half, cy - half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 0}},
-				scene.Vertex3D{Pos: [3]float32{cx + half, cy - half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 0}},
-				scene.Vertex3D{Pos: [3]float32{cx + half, cy + half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 1}},
-				scene.Vertex3D{Pos: [3]float32{cx - half, cy + half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 1}},
+				scene3d.Vertex{Pos: [3]float32{cx - half, cy - half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 0}},
+				scene3d.Vertex{Pos: [3]float32{cx + half, cy - half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 0}},
+				scene3d.Vertex{Pos: [3]float32{cx + half, cy + half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 1}},
+				scene3d.Vertex{Pos: [3]float32{cx - half, cy + half, cz}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 1}},
 			)
 			for range 4 {
 				tans = append(tans, [4]float32{1, 0, 0, edgeScale})
@@ -996,48 +953,48 @@ func test3DToonEdgeAndDynamicSubMesh(t *testing.T, b Backend3D) {
 		}
 		addQuad(-1.1, shiftY, 0, 0.75, 1.0)
 		addQuad(1.1, shiftY, 0, 0.75, 1.0)
-		return scene.NewDynamicMesh3D(0xC0FFEE, verts, tans, idxs)
+		return scene3d.NewDynamicMesh(0xC0FFEE, verts, tans, idxs)
 	}
 
 	makeScene := func(shiftY float32) *scene.Scene3D {
 		m := buildDualMesh(shiftY)
 		return &scene.Scene3D{
-			Width: w, Height: h, MSAA: 4,
-			ClearColor: [4]float32{0.05, 0.05, 0.05, 1}, ToneMapping: scene.ToneMappingNone, Exposure: 1, EnvPreset: scene.EnvNone,
+			MSAA: 4,
+			ClearColor: [4]float32{0.05, 0.05, 0.05, 1}, ToneMapping: scene3d.ToneMappingNone, Exposure: 1, EnvPreset: scene3d.EnvNone,
 			Camera: defaultCam3D(0, 0, 5.5, 1),
-			Lights: scene.LightRig3D{
+			Lights: scene3d.LightRig{
 				HemiSky: [4]float32{1, 1, 1, 0.6}, HemiGround: [4]float32{0.7, 0.7, 0.8, 0.6},
 				DirCount:  1,
-				DirLights: [4]scene.DirLight3D{{Dir: [3]float32{0, 0, 1}, Color: [4]float32{1, 1, 1, 1.1}}},
+				DirLights: [4]scene3d.DirLight{{Dir: [3]float32{0, 0, 1}, Color: [4]float32{1, 1, 1, 1.1}}},
 			},
 			Draws: []scene.DrawCmd3D{
 				{
 					Mesh: m, IndexStart: 0, IndexCount: 6,
 					Material: scene.Material3D{
-						Kind: scene.MaterialToon, Color: [4]float32{0.9, 0.15, 0.15, 1},
+						Kind: scene3d.MaterialToon, Color: [4]float32{0.9, 0.15, 0.15, 1},
 						Specular: [3]float32{0.5, 0.5, 0.5}, SpecularPower: 16, SphereMode: 2,
 						ToonMap: scene.TextureSlot3D{Image: toonImg, SRGB: true}, SphereMap: scene.TextureSlot3D{Image: matcapImg, SRGB: true},
-						Side: scene.SideDouble, DepthTest: true, DepthWrite: true,
+						Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+					Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 				},
 				{
 					Mesh: m, IndexStart: 6, IndexCount: 6,
 					Material: scene.Material3D{
-						Kind: scene.MaterialToon, Color: [4]float32{0.15, 0.9, 0.2, 1},
+						Kind: scene3d.MaterialToon, Color: [4]float32{0.15, 0.9, 0.2, 1},
 						Specular: [3]float32{0.3, 0.3, 0.3}, SpecularPower: 8,
 						ToonMap: scene.TextureSlot3D{Image: toonImg, SRGB: true},
-						Side:    scene.SideDouble, DepthTest: true, DepthWrite: true,
+						Side:    scene3d.SideDouble, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+					Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 				},
 				{
 					Mesh: m, IndexStart: 0, IndexCount: 6,
 					Material: scene.Material3D{
-						Kind: scene.MaterialEdge, Color: [4]float32{0.1, 0.1, 0.2, 1},
-						EdgeSize: 2.0, Side: scene.SideBack, DepthTest: true, DepthWrite: true,
+						Kind: scene3d.MaterialEdge, Color: [4]float32{0.1, 0.1, 0.2, 1},
+						EdgeSize: 2.0, Side: scene3d.SideBack, DepthTest: true, DepthWrite: true,
 					},
-					Instances: []scene.Instance3D{translateInst3D(0, 0, 0)},
+					Instances: []scene3d.Instance{translateInst3D(0, 0, 0)},
 				},
 			},
 		}

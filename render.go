@@ -56,6 +56,10 @@ type Composition struct {
 	Audio []AudioClip
 	// AudioTrack is an optional imperative per-frame callback invoking f.Audio(...).
 	AudioTrack func(f Frame)
+	// AudioPCM is an optional pre-mixed 48 kHz interleaved stereo int16 PCM
+	// provider for frames [from, to). When non-nil, Video uses it directly
+	// without re-mixing Audio / AudioTrack.
+	AudioPCM func(ctx context.Context, from, to int) ([]int16, error)
 }
 
 // MotionBlur averages Samples sub-frame renders across Shutter degrees
@@ -138,9 +142,12 @@ type Options struct {
 	Codec        Codec
 	Bitrate      int
 	AudioBitrate int
-	Encoder      Encoder
-	FFmpeg       string
-	Quality      int
+	Encoder         Encoder
+	FFmpeg          string
+	FFmpegPreArgs   []string
+	FFmpegVideoArgs []string
+	NoFaststart     bool
+	Quality         int
 	// ConstantFrameRate disables duplicate-frame hold elision in Video.
 	ConstantFrameRate bool
 }

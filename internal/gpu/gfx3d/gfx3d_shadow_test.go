@@ -4,21 +4,22 @@ import (
 	"testing"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 func TestBuildShadowBatchesCoalescing(t *testing.T) {
-	m1 := scene.NewMesh3D([]scene.Vertex3D{{Pos: [3]float32{0, 0, 0}}}, nil, []uint32{0, 0, 0})
-	m2 := scene.NewMesh3D([]scene.Vertex3D{{Pos: [3]float32{1, 0, 0}}}, nil, []uint32{0, 0, 0})
-	shSurfaceOnly := scene.NewShader3D(scene.Shader3DSpec{
+	m1 := scene3d.NewMesh([]scene3d.Vertex{{Pos: [3]float32{0, 0, 0}}}, nil, []uint32{0, 0, 0})
+	m2 := scene3d.NewMesh([]scene3d.Vertex{{Pos: [3]float32{1, 0, 0}}}, nil, []uint32{0, 0, 0})
+	shSurfaceOnly := scene3d.NewShader(scene3d.ShaderSpec{
 		HasSurface:  true,
 		HLSLSurface: "return float4(1,0,0,1);",
 	})
-	shDisplace := scene.NewShader3D(scene.Shader3DSpec{
+	shDisplace := scene3d.NewShader(scene3d.ShaderSpec{
 		HasDisplace:  true,
 		HLSLDisplace: "return v.worldPos;",
 	})
 
-	inst := []scene.Instance3D{{World: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, Color: [4]float32{1, 1, 1, 1}}}
+	inst := []scene3d.Instance{{World: [16]float32{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, Color: [4]float32{1, 1, 1, 1}}}
 
 	draws := []scene.DrawCmd3D{
 		// Two different custom surface-only materials on m1: must coalesce into 1 FastOpaque shadow batch!

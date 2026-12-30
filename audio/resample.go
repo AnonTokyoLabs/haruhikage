@@ -3,6 +3,8 @@ package audio
 import (
 	"math"
 	"sync"
+
+	"github.com/AnonTokyoLabs/haruhikage/math/dsp"
 )
 
 // Both upsampling and downsampling use a Kaiser-windowed sinc. Its cutoff
@@ -103,7 +105,7 @@ func getFullTable(srcRate, outRate int) *fullTable {
 			d := d0 + float64(j)
 			h := 0.0
 			if u := math.Abs(d) / float64(reach); u < 1 {
-				h = sinc(2*cutoffSrc*d) * kaiser(u, fullBeta)
+				h = dsp.Sinc(2*cutoffSrc*d) * dsp.Kaiser(u, fullBeta)
 			}
 			row[j] = h
 			sum += h
@@ -219,7 +221,7 @@ var interTable = sync.OnceValue(func() [][2]float32 {
 	next := 0.0
 	for i := n; i >= 0; i-- {
 		x := float64(i) / interRes
-		h := sinc(2*interCutoff*x) * kaiser(x/interReach, interBeta)
+		h := dsp.Sinc(2*interCutoff*x) * dsp.Kaiser(x/interReach, interBeta)
 		t[i] = [2]float32{float32(h), float32(next - h)}
 		next = h
 	}
@@ -231,7 +233,7 @@ var interTable = sync.OnceValue(func() [][2]float32 {
 var kaiserTable = sync.OnceValue(func() []float64 {
 	t := make([]float64, 1025)
 	for i := range t {
-		t[i] = kaiser(float64(i)/float64(len(t)-1), interBeta)
+		t[i] = dsp.Kaiser(float64(i)/float64(len(t)-1), interBeta)
 	}
 	return t
 })
@@ -298,28 +300,4 @@ func (v *voice) sampleInter(step, scale float64, reach int) (l, r float32) {
 		return l, l
 	}
 	return l, float32(float64(r) * inv)
-}
-
-func sinc(x float64) float64 {
-	if x == 0 {
-		return 1
-	}
-	return math.Sin(math.Pi*x) / (math.Pi * x)
-}
-
-// kaiser returns the Kaiser window at u, from -1 to 1.
-func kaiser(u, beta float64) float64 {
-	return bessel0(beta*math.Sqrt(max(1-u*u, 0))) / bessel0(beta)
-}
-
-// bessel0 returns the modified Bessel function of the first kind, of order
-// zero.
-func bessel0(x float64) float64 {
-	sum, term := 1.0, 1.0
-	for k := 1; term > 1e-13*sum; k++ {
-		h := x / 2 / float64(k)
-		term *= h * h
-		sum += term
-	}
-	return sum
 }

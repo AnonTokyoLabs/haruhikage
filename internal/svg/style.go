@@ -2,8 +2,9 @@ package svg
 
 import (
 	"math"
-	"slices"
 	"strings"
+
+	mcolor "github.com/AnonTokyoLabs/haruhikage/math/color"
 )
 
 // rgba is a straight color, its components from 0 to 1.
@@ -622,160 +623,18 @@ func parsePaint(v string) (paintSpec, bool) {
 }
 
 // parseColor parses a CSS color: a name, #rgb, #rgba, #rrggbb, #rrggbbaa,
-// rgb(), rgba(), hsl(), hsla() or transparent.
+// rgb(), rgba(), hsl(), hsla(), oklch() or transparent.
 func parseColor(v string) (rgba, bool) {
 	v = strings.TrimSpace(v)
 	// An ICC color follows the sRGB one, which is all that is drawn.
 	if i := strings.Index(v, "icc-color("); i > 0 {
 		v = strings.TrimSpace(v[:i])
 	}
-	if v == "" {
-		return rgba{}, false
-	}
-	if v[0] == '#' {
-		return parseHex(v[1:])
-	}
-	lower := strings.ToLower(v)
-	if open := strings.IndexByte(lower, '('); open > 0 && strings.HasSuffix(lower, ")") {
-		name, args := lower[:open], lower[open+1:len(lower)-1]
-		switch name {
-		case "rgb", "rgba":
-			return parseRGB(args)
-		case "hsl", "hsla":
-			return parseHSL(args)
-		}
-		return rgba{}, false
-	}
-	if lower == "transparent" {
-		return rgba{}, true
-	}
-	if c, ok := namedColors[lower]; ok {
-		return rgba{float64(c>>16) / 255, float64(c>>8&0xff) / 255, float64(c&0xff) / 255, 1}, true
-	}
-	return rgba{}, false
-}
-
-func parseHex(h string) (rgba, bool) {
-	var d [8]float64
-	for i := range len(h) {
-		c := h[i]
-		switch {
-		case i >= len(d):
-			return rgba{}, false
-		case c >= '0' && c <= '9':
-			d[i] = float64(c - '0')
-		case c >= 'a' && c <= 'f':
-			d[i] = float64(c - 'a' + 10)
-		case c >= 'A' && c <= 'F':
-			d[i] = float64(c - 'A' + 10)
-		default:
-			return rgba{}, false
-		}
-	}
-	switch len(h) {
-	case 3, 4:
-		c := rgba{d[0] * 17 / 255, d[1] * 17 / 255, d[2] * 17 / 255, 1}
-		if len(h) == 4 {
-			c.a = d[3] * 17 / 255
-		}
-		return c, true
-	case 6, 8:
-		c := rgba{(d[0]*16 + d[1]) / 255, (d[2]*16 + d[3]) / 255, (d[4]*16 + d[5]) / 255, 1}
-		if len(h) == 8 {
-			c.a = (d[6]*16 + d[7]) / 255
-		}
-		return c, true
-	}
-	return rgba{}, false
-}
-
-// colorArgs splits the arguments of rgb() or hsl(), separated by commas or
-// spaces, with the alpha after a slash in the latter syntax.
-func colorArgs(s string) []string {
-	s = strings.ReplaceAll(s, "/", " / ")
-	f := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r' })
-	if len(f) == 5 && f[3] == "/" {
-		return []string{f[0], f[1], f[2], f[4]}
-	}
-	if slices.Contains(f, "/") {
-		return nil
-	}
-	return f
-}
-
-func parseRGB(s string) (rgba, bool) {
-	args := colorArgs(s)
-	if len(args) != 3 && len(args) != 4 {
-		return rgba{}, false
-	}
-	var c [4]float64
-	c[3] = 1
-	for i, a := range args {
-		pct := strings.HasSuffix(a, "%")
-		n, ok := parseNumber(strings.TrimSuffix(a, "%"))
-		if !ok {
-			return rgba{}, false
-		}
-		switch {
-		case i == 3 && pct:
-			c[i] = n / 100
-		case i == 3:
-			c[i] = n
-		case pct:
-			c[i] = n / 100
-		default:
-			c[i] = n / 255
-		}
-		c[i] = math.Max(0, math.Min(1, c[i]))
-	}
-	return rgba{c[0], c[1], c[2], c[3]}, true
-}
-
-func parseHSL(s string) (rgba, bool) {
-	args := colorArgs(s)
-	if len(args) != 3 && len(args) != 4 {
-		return rgba{}, false
-	}
-	h := args[0]
-	scale := 1.0
-	switch {
-	case strings.HasSuffix(h, "deg"):
-		h = h[:len(h)-3]
-	case strings.HasSuffix(h, "grad"):
-		h, scale = h[:len(h)-4], 0.9
-	case strings.HasSuffix(h, "rad"):
-		h, scale = h[:len(h)-3], 180/math.Pi
-	case strings.HasSuffix(h, "turn"):
-		h, scale = h[:len(h)-4], 360
-	}
-	hue, ok := parseNumber(h)
+	r, g, b, a, _, ok := mcolor.ParseCSS(v)
 	if !ok {
 		return rgba{}, false
 	}
-	var v [3]float64
-	v[2] = 1
-	for i, a := range args[1:] {
-		pct := strings.HasSuffix(a, "%")
-		n, ok := parseNumber(strings.TrimSuffix(a, "%"))
-		if !ok || i < 2 && !pct {
-			return rgba{}, false
-		}
-		if pct {
-			n /= 100
-		}
-		v[i] = math.Max(0, math.Min(1, n))
-	}
-	hue = math.Mod(hue*scale, 360)
-	if hue < 0 {
-		hue += 360
-	}
-	sat, light := v[0], v[1]
-	f := func(n float64) float64 {
-		k := math.Mod(n+hue/30, 12)
-		a := sat * math.Min(light, 1-light)
-		return light - a*math.Max(-1, math.Min(math.Min(k-3, 9-k), 1))
-	}
-	return rgba{f(0), f(8), f(4), v[2]}, true
+	return rgba{max(0, min(r, 1)), max(0, min(g, 1)), max(0, min(b, 1)), a}, true
 }
 
 func parseNumber(v string) (float64, bool) {

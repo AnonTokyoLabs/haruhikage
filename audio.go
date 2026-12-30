@@ -1,112 +1,19 @@
 package haruhikage
 
 import (
-	"bytes"
 	"context"
-	"errors"
-	"io"
 	"math"
-	"os"
 	"sync"
 	"time"
 
 	"github.com/AnonTokyoLabs/haruhikage/audio"
+	"github.com/AnonTokyoLabs/haruhikage/math/dsp"
 )
 
 // sampleRate is the output audio sample rate of rendered videos: 48 kHz stereo.
 const sampleRate = 48000
 
-// Sound holds decoded PCM audio ready to mix into a video soundtrack.
-// WAV decodes out of the box; blank-import haruhikage/audio/mp3, vorbis,
-// flac, or aac to decode those formats.
-type Sound struct {
-	samples  []float32
-	channels int
-	rate     int
-	frames   int
-}
-
-// OpenSound decodes the audio file at path.
-func OpenSound(path string) (*Sound, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	d, _, err := audio.NewDecoder(f)
-	if err != nil {
-		return nil, err
-	}
-	if c, ok := d.(io.Closer); ok {
-		defer c.Close()
-	}
-	return NewSound(d)
-}
-
-// DecodeSound decodes audio bytes from memory.
-func DecodeSound(data []byte) (*Sound, error) {
-	d, _, err := audio.NewDecoder(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	if c, ok := d.(io.Closer); ok {
-		defer c.Close()
-	}
-	return NewSound(d)
-}
-
-// NewSound decodes all samples from d into memory.
-func NewSound(d audio.Decoder) (*Sound, error) {
-	ch, rate := d.Channels(), d.SampleRate()
-	if ch < 1 || rate <= 0 {
-		return nil, errors.New("haruhikage: a sound of no channels or sample rate")
-	}
-	keep := min(ch, 2)
-	var samples []float32
-	if n := d.Len(); n > 0 && n < 1<<26 {
-		samples = make([]float32, 0, n*int64(keep))
-	}
-	buf := make([]float32, 4096/ch*ch)
-	for {
-		n, err := d.Read(buf)
-		n -= n % ch
-		for i := 0; i < n; i += ch {
-			samples = append(samples, buf[i:i+keep]...)
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if n == 0 {
-			return nil, io.ErrNoProgress
-		}
-	}
-	return &Sound{samples: samples, channels: keep, rate: rate, frames: len(samples) / keep}, nil
-}
-
-// SoundOf creates a Sound from interleaved 1- or 2-channel float32 samples in [-1, 1].
-func SoundOf(rate, channels int, samples []float32) *Sound {
-	if channels != 1 && channels != 2 {
-		panic("haruhikage: SoundOf takes 1 or 2 channels")
-	}
-	if rate <= 0 {
-		panic("haruhikage: SoundOf takes a positive rate")
-	}
-	samples = samples[:len(samples)/channels*channels]
-	return &Sound{samples: samples, channels: channels, rate: rate, frames: len(samples) / channels}
-}
-
-// Duration returns the length of the sound.
-func (s *Sound) Duration() time.Duration {
-	if s == nil || s.rate <= 0 {
-		return 0
-	}
-	return time.Duration(float64(s.frames) * float64(time.Second) / float64(s.rate))
-}
-
-// AudioOptions configures how Frame.Audio plays a Sound.
+// AudioOptions configures how Frame.Audio plays an *audio.Sound.
 type AudioOptions struct {
 	// Volume scales the sound (1 when zero and VolumeFunc is nil).
 	Volume float64
@@ -118,10 +25,10 @@ type AudioOptions struct {
 	Loop bool
 }
 
-// AudioClip declaratively schedules a Sound on Composition.Audio without
+// AudioClip declaratively schedules an *audio.Sound on Composition.Audio without
 // needing to run Composition.Draw during audio mixing.
 type AudioClip struct {
-	Sound *Sound
+	Sound *audio.Sound
 	// From is the composition frame index where the clip starts (default 0).
 	From int
 	// Count is how many frames the clip lasts (0 = until end of composition).
@@ -138,7 +45,7 @@ type AudioClip struct {
 
 // Audio registers s to play during the current frame when invoked inside
 // Composition.AudioTrack (and is a safe no-op during graphics-only Draw passes).
-func (f Frame) Audio(s *Sound, o ...AudioOptions) {
+func (f Frame) Audio(s *audio.Sound, o ...AudioOptions) {
 	if f.audioSink == nil || s == nil {
 		return
 	}
@@ -181,9 +88,12 @@ type audioCollector struct {
 	plays    []play
 }
 
-// soundtrack mixes Composition.Audio and Composition.AudioTrack into 48 kHz
-// interleaved stereo int16 samples for frames [from, to), or returns nil if silent.
+// soundtrack returns 48 kHz interleaved stereo int16 samples for frames [from, to),
+// either directly from Composition.AudioPCM or by mixing Composition.Audio / AudioTrack.
 func soundtrack(ctx context.Context, comp Composition, from, to int) ([]int16, error) {
+	if comp.AudioPCM != nil {
+		return comp.AudioPCM(ctx, from, to)
+	}
 	if len(comp.Audio) == 0 && comp.AudioTrack == nil {
 		return nil, nil
 	}
@@ -262,7 +172,7 @@ func soundtrack(ctx context.Context, comp Composition, from, to int) ([]int16, e
 }
 
 type play struct {
-	sound  *Sound
+	sound  *audio.Sound
 	zero   float64
 	origin int
 	start  time.Duration
@@ -271,7 +181,7 @@ type play struct {
 }
 
 type voice struct {
-	sound  *Sound
+	sound  *audio.Sound
 	origin int
 	start  time.Duration
 }
@@ -310,7 +220,7 @@ func (m *mixer) frame(i int, plays []play) []float32 {
 		}
 		m.next[v] = p.volume
 		at := float64(m.sampleAt(i))/sampleRate - p.zero
-		p.sound.mix(out, at, n, from, p.volume, p.loop, p.start.Seconds())
+		mixSound(p.sound, out, at, n, from, p.volume, p.loop, p.start.Seconds())
 	}
 	m.volumes, m.next = m.next, m.volumes
 	for j, x := range out {
@@ -319,14 +229,18 @@ func (m *mixer) frame(i int, plays []play) []float32 {
 	return out
 }
 
-func (s *Sound) mix(out []float32, at float64, n int, v0, v1 float64, loop bool, loopAt float64) {
-	if s.frames == 0 {
+func mixSound(s *audio.Sound, out []float32, at float64, n int, v0, v1 float64, loop bool, loopAt float64) {
+	frames := s.FrameCount()
+	rate := s.SampleRate()
+	if frames == 0 || rate <= 0 {
 		return
 	}
-	length := float64(s.frames) / float64(s.rate)
-	step := float64(s.rate) / sampleRate
-	pos := at * float64(s.rate)
-	whole := s.rate == sampleRate && math.Abs(pos-math.Round(pos)) < 1e-6
+	samples := s.Samples()
+	ch := s.Channels()
+	length := float64(frames) / float64(rate)
+	step := float64(rate) / sampleRate
+	pos := at * float64(rate)
+	whole := rate == sampleRate && math.Abs(pos-math.Round(pos)) < 1e-6
 	for k := range n {
 		t := at + float64(k)/sampleRate
 		if t >= length {
@@ -342,24 +256,24 @@ func (s *Sound) mix(out []float32, at float64, n int, v0, v1 float64, loop bool,
 		var l, r float32
 		if whole && !loop {
 			i := int(math.Round(pos)) + k
-			l, r = s.frame(i)
+			l, r = soundFrame(samples, ch, frames, i)
 		} else {
-			l, r = s.resample(t*float64(s.rate), step)
+			l, r = resampleSound(samples, ch, frames, t*float64(rate), step)
 		}
 		out[2*k] += l * vol
 		out[2*k+1] += r * vol
 	}
 }
 
-func (s *Sound) frame(i int) (l, r float32) {
-	if i < 0 || i >= s.frames {
+func soundFrame(samples []float32, ch, frames, i int) (l, r float32) {
+	if i < 0 || i >= frames {
 		return 0, 0
 	}
-	if s.channels == 1 {
-		v := s.samples[i]
+	if ch == 1 {
+		v := samples[i]
 		return v, v
 	}
-	return s.samples[2*i], s.samples[2*i+1]
+	return samples[2*i], samples[2*i+1]
 }
 
 const (
@@ -381,7 +295,7 @@ func windowAt(d float64) float32 {
 			if x > 1 {
 				continue
 			}
-			kernel[i] = float32(bessel0(kaiserB*math.Sqrt(1-x*x)) / bessel0(kaiserB))
+			kernel[i] = float32(dsp.Kaiser(x, kaiserB))
 		}
 	})
 	d = math.Abs(d) * kernelRes
@@ -393,19 +307,7 @@ func windowAt(d float64) float32 {
 	return kernel[i]*(1-f) + kernel[i+1]*f
 }
 
-func bessel0(x float64) float64 {
-	sum, term := 1.0, 1.0
-	for k := 1; k < 50; k++ {
-		term *= (x / (2 * float64(k))) * (x / (2 * float64(k)))
-		sum += term
-		if term < 1e-12*sum {
-			break
-		}
-	}
-	return sum
-}
-
-func (s *Sound) resample(p, step float64) (l, r float32) {
+func resampleSound(samples []float32, ch, frames int, p, step float64) (l, r float32) {
 	scale := max(step, 1)
 	cutoff := 0.95 / scale
 	width := reach * scale
@@ -413,21 +315,13 @@ func (s *Sound) resample(p, step float64) (l, r float32) {
 	var sl, sr float64
 	for i := c - int(width) + 1; i <= c+int(width); i++ {
 		d := p - float64(i)
-		w := float64(windowAt(d/width*reach)) * sincf(d*cutoff) * cutoff
+		w := float64(windowAt(d/width*reach)) * dsp.Sinc(d*cutoff) * cutoff
 		if w == 0 {
 			continue
 		}
-		a, b := s.frame(i)
+		a, b := soundFrame(samples, ch, frames, i)
 		sl += float64(a) * w
 		sr += float64(b) * w
 	}
 	return float32(sl), float32(sr)
-}
-
-func sincf(x float64) float64 {
-	if x == 0 {
-		return 1
-	}
-	x *= math.Pi
-	return math.Sin(x) / x
 }

@@ -35,10 +35,6 @@ const (
 	FFmpeg
 )
 
-// HasDirectNVENC reports whether direct zero-copy GPU->NVENC encoding is
-// available on the current platform.
-func HasDirectNVENC(ffmpegBin string) bool { return encode.HasDirectNVENC(ffmpegBin) }
-
 // Video renders comp into an MP4 (.mp4, .m4v), QuickTime (.mov), or WebM (.webm)
 // file at path, muxing any soundtrack from Composition.Audio / AudioTrack.
 func Video(ctx context.Context, comp Composition, path string, o Options) error {
@@ -48,7 +44,8 @@ func Video(ctx context.Context, comp Composition, path string, o Options) error 
 	spec := encode.Spec{
 		W: comp.Width, H: comp.Height,
 		Codec: o.Codec, Bitrate: o.Bitrate, AudioBitrate: o.AudioBitrate,
-		FFmpeg: o.FFmpeg, Ctx: ctx, ExplicitBitrate: o.Bitrate > 0,
+		FFmpeg: o.FFmpeg, FFmpegPreArgs: o.FFmpegPreArgs, FFmpegVideoArgs: o.FFmpegVideoArgs,
+		NoFaststart: o.NoFaststart, Ctx: ctx, ExplicitBitrate: o.Bitrate > 0,
 	}
 	spec.Num, spec.Den = comp.rate()
 	switch ext := strings.ToLower(filepath.Ext(path)); ext {

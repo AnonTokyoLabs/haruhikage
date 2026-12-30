@@ -18,6 +18,7 @@ import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"github.com/AnonTokyoLabs/haruhikage/internal/svg"
 	"github.com/AnonTokyoLabs/haruhikage/internal/text"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // ImageSource is a picture Painter.Image can draw: a *Bitmap or an *SVG.
@@ -805,7 +806,7 @@ func orient(img *scene.Image, o int) *scene.Image {
 	return scene.NewImageRGBA(dw, dh, out)
 }
 
-func fitIn(box Rect, w, h float32, fit Fit) Rect {
+func fitIn(box geom.Rect, w, h float32, fit Fit) geom.Rect {
 	if w <= 0 || h <= 0 || fit == FillBox {
 		return box
 	}
@@ -819,5 +820,5 @@ func fitIn(box Rect, w, h float32, fit Fit) Rect {
 		scale = min(box.W/w, box.H/h, 1)
 	}
 	w, h = w*scale, h*scale
-	return Rect{box.X + (box.W-w)/2, box.Y + (box.H-h)/2, w, h}
+	return geom.Rect{box.X + (box.W-w)/2, box.Y + (box.H-h)/2, w, h}
 }

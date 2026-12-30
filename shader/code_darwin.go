@@ -3,20 +3,18 @@
 package shader
 
 import (
-	_ "embed"
-
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/metal"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shader"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir/msl"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/ir"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/mslgen"
 )
 
-//go:embed effect.metal
-var effectMetal string
-
-func code(p *shaderir.Program, fx *scene.Effect) ([]int, int) {
-	fx.Metal.Source = metal.ShaderSource(msl.Fragment(p, "shaderFragment", shader.InstanceUniform) + "\n" + effectMetal)
+func code(mod *ir.Module, fx *scene.Effect) {
+	em := mslgen.Emit2D(mod)
+	fx.Metal.Source = metal.ShaderSource(em.MSL)
 	metal.PrecompileShader(fx.Metal.Source)
-	return msl.UniformLanes(p)
+	fx.Shader = &scene.ShaderLayout{
+		Lanes: em.Lanes,
+		Size:  em.Size,
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"github.com/AnonTokyoLabs/haruhikage/internal/svg"
 	"github.com/AnonTokyoLabs/haruhikage/internal/vec"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Path is a 2D vector shape in DIPs for Painter.FillPath, StrokePath, and ClipPath.
@@ -25,6 +26,42 @@ type Path struct {
 	dash       []float32
 	dashOffset float32
 	rule       FillRule
+}
+
+// PathOp identifies a path segment command emitted by Path.Walk.
+type PathOp uint8
+
+const (
+	PathMove PathOp = iota
+	PathLine
+	PathQuad
+	PathCubic
+	PathClose
+)
+
+// Walk invokes fn for each segment recorded in p.
+// pts has length 1 for PathMove/PathLine, 2 for PathQuad, 3 for PathCubic, and 0 for PathClose.
+func (p *Path) Walk(fn func(op PathOp, pts [][2]float32)) {
+	if p == nil || fn == nil {
+		return
+	}
+	k := 0
+	for _, raw := range p.ops {
+		op := PathOp(raw)
+		switch op {
+		case PathMove, PathLine:
+			fn(op, p.pts[k:k+1])
+			k++
+		case PathQuad:
+			fn(op, p.pts[k:k+2])
+			k += 2
+		case PathCubic:
+			fn(op, p.pts[k:k+3])
+			k += 3
+		case PathClose:
+			fn(op, nil)
+		}
+	}
 }
 
 // FillRule determines how overlapping subpaths are filled or clipped.
@@ -108,12 +145,12 @@ func (p *Path) Circle(cx, cy, r float32) *Path {
 }
 
 // Rect adds a closed axis-aligned rectangle subpath.
-func (p *Path) Rect(r Rect) *Path {
+func (p *Path) Rect(r geom.Rect) *Path {
 	return p.MoveTo(r.X, r.Y).LineTo(r.X+r.W, r.Y).LineTo(r.X+r.W, r.Y+r.H).LineTo(r.X, r.Y+r.H).Close()
 }
 
 // RoundRect adds a closed rounded rectangle subpath.
-func (p *Path) RoundRect(r Rect, radius float32) *Path {
+func (p *Path) RoundRect(r geom.Rect, radius float32) *Path {
 	rad := max(0, min(radius, min(r.W, r.H)/2))
 	if rad == 0 {
 		return p.Rect(r)
@@ -198,16 +235,16 @@ func (p *Path) Trim(from, to float32) *Path {
 }
 
 // Bounds returns the bounding box of the path's vertices and control points.
-func (p *Path) Bounds() Rect {
+func (p *Path) Bounds() geom.Rect {
 	if len(p.pts) == 0 {
-		return Rect{}
+		return geom.Rect{}
 	}
 	x0, y0 := p.pts[0][0], p.pts[0][1]
 	x1, y1 := x0, y0
 	for _, pt := range p.pts[1:] {
 		x0, y0, x1, y1 = min(x0, pt[0]), min(y0, pt[1]), max(x1, pt[0]), max(y1, pt[1])
 	}
-	return Rect{x0, y0, x1 - x0, y1 - y0}
+	return geom.Rect{x0, y0, x1 - x0, y1 - y0}
 }
 
 var containsFlat = sync.Pool{New: func() any { return new(flatPath) }}
@@ -271,13 +308,101 @@ func (p *Painter) FillPath(path *Path, c Color) {
 func (p *Painter) StrokePath(path *Path, width float32, c Color) {
 	f := &p.pathState().flat
 	path.flatten(f, p.scale)
-	p.drawPath(f, width*p.scale, c.Alpha(f.capFade(width*p.scale)))
+	w := width * p.scale
+	col := c.Alpha(f.capFade(w))
+	if p.Accelerated() && p.pathPaint == nil && w > 0 && !math.IsNaN(float64(w)) && !math.IsInf(float64(w), 0) &&
+		col.A > 0 && p.opacity > 0 && f.cap == RoundCap && f.join == RoundJoin && len(f.dash) == 0 &&
+		((col.A == 255 && p.opacity == 1) || (f.polys() == 1 && len(f.pts) == 2 && !f.closed[0])) {
+		p.strokeFlatCapsules(f, w, col)
+		return
+	}
+	p.drawPath(f, w, col)
+}
+
+func (p *Painter) strokeFlatCapsules(f *flatPath, w float32, c Color) {
+	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
+	hw := w * 0.5
+	op := scene.Op{
+		Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw),
+		Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity,
+	}
+	emitSeg := func(a, b [2]float32) {
+		dx, dy := b[0]-a[0], b[1]-a[1]
+		sq := float64(dx)*float64(dx) + float64(dy)*float64(dy)
+		var length float32
+		if math.IsInf(sq, 0) {
+			length = float32(math.Hypot(float64(dx), float64(dy)))
+		} else {
+			length = float32(math.Sqrt(sq))
+		}
+		if !finite(length) {
+			return
+		}
+		m := scene.Translation(a[0], a[1])
+		if length > 0 {
+			inv := 1 / length
+			ux, uy := dx*inv, dy*inv
+			m = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
+		}
+		op.Rect.W = length + w
+		op.Transform = m
+		if p.xf.Set {
+			op.Transform = p.xf.Mul(m)
+		}
+		p.s.Ops = append(p.s.Ops, op)
+	}
+	for i := range f.polys() {
+		pts := f.poly(i)
+		for j := 1; j < len(pts); j++ {
+			emitSeg(pts[j-1], pts[j])
+		}
+		if f.closed[i] && len(pts) > 2 && pts[len(pts)-1] != pts[0] {
+			emitSeg(pts[len(pts)-1], pts[0])
+		}
+	}
 }
 
 // StrokePolyline strokes a polyline of DIP points width DIPs wide with round caps and joins.
 func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
 	finite := func(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
-	if width <= 0 || !finite(width) || c.A == 0 {
+	if width <= 0 || !finite(width) || c.A == 0 || len(points) < 2 {
+		return
+	}
+	w := width * p.scale
+	if !finite(w) {
+		return
+	}
+	if len(points) == 2 && p.Accelerated() {
+		a := [2]float32{points[0][0] * p.scale, points[0][1] * p.scale}
+		b := [2]float32{points[1][0] * p.scale, points[1][1] * p.scale}
+		if !finite(a[0]) || !finite(a[1]) || !finite(b[0]) || !finite(b[1]) {
+			return
+		}
+		dx, dy := b[0]-a[0], b[1]-a[1]
+		sq := float64(dx)*float64(dx) + float64(dy)*float64(dy)
+		var length float32
+		if math.IsInf(sq, 0) {
+			length = float32(math.Hypot(float64(dx), float64(dy)))
+		} else {
+			length = float32(math.Sqrt(sq))
+		}
+		if !finite(length) {
+			return
+		}
+		m := scene.Translation(a[0], a[1])
+		if length > 0 {
+			inv := 1 / length
+			ux, uy := dx*inv, dy*inv
+			m = scene.Matrix(ux, uy, -uy, ux, a[0], a[1])
+		}
+		if p.xf.Set {
+			m = p.xf.Mul(m)
+		}
+		hw := w * 0.5
+		p.s.Ops = append(p.s.Ops, scene.Op{
+			Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, W: length + w, H: w}, Radii: scene.Uniform(hw),
+			Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity, Transform: m,
+		})
 		return
 	}
 	f := &p.pathState().flat
@@ -301,41 +426,11 @@ func (p *Painter) StrokePolyline(points [][2]float32, width float32, c Color) {
 		f.pts = append(f.pts, pt)
 	}
 	flush()
-	w := width * p.scale
-	if !finite(w) {
-		return
-	}
 	if !p.Accelerated() || (c.A != 255 || p.opacity != 1) && len(f.pts) != 2 {
 		p.drawPath(f, w, c)
 		return
 	}
-	hw := w / 2
-	op := scene.Op{
-		Kind: scene.OpFill, Rect: scene.Rect{X: -hw, Y: -hw, H: w}, Radii: scene.Uniform(hw),
-		Color: sceneColor(c), Wide: p.wide(c, Color{}, Color{}), Opacity: p.opacity,
-	}
-	for i := range f.polys() {
-		pts := f.poly(i)
-		for j := 1; j < len(pts); j++ {
-			a, b := pts[j-1], pts[j]
-			dx, dy := b[0]-a[0], b[1]-a[1]
-			length := float32(math.Hypot(float64(dx), float64(dy)))
-			if !finite(length) {
-				continue
-			}
-			m := scene.Translation(a[0], a[1])
-			if length > 0 {
-				dx, dy = dx/length, dy/length
-				m = scene.Matrix(dx, dy, -dy, dx, a[0], a[1])
-			}
-			op.Rect.W = length + w
-			op.Transform = m
-			if p.xf.Set {
-				op.Transform = p.xf.Mul(m)
-			}
-			p.s.Ops = append(p.s.Ops, op)
-		}
-	}
+	p.strokeFlatCapsules(f, w, c)
 }
 
 // ClipPath restricts what fn draws to the interior of path (by its FillRule).
@@ -353,7 +448,7 @@ const pathClipMax = 8192
 
 func (p *Painter) pushPathClip(f *flatPath) {
 	if f.polys() == 0 {
-		p.clip = Rect{}
+		p.clip = geom.Rect{}
 		p.add(scene.Op{Kind: scene.OpPushClip})
 		return
 	}
@@ -376,14 +471,14 @@ func (p *Painter) pushPathClip(f *flatPath) {
 	}
 	w, h := int(min(x1-x0, pathClipMax)), int(min(y1-y0, pathClipMax))
 	if w <= 0 || h <= 0 {
-		p.clip = Rect{}
+		p.clip = geom.Rect{}
 		p.add(scene.Op{Kind: scene.OpPushClip})
 		return
 	}
 	ox, oy := float32(x0), float32(y0)
 	img := p.rt.clipMask(f, ox, oy, w, h)
 	r := scene.Rect{X: ox, Y: oy, W: float32(w), H: float32(h)}
-	p.clip = p.clip.Intersect(Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
+	p.clip = p.clip.Intersect(geom.Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
 	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}})
 }
 
@@ -1079,21 +1174,6 @@ func snapDashPhases(f *flatPath) {
 	}
 }
 
-func (f *flatPath) dashAt(at float32) (k int, left float32) {
-	o := float32(math.Mod(float64(at), float64(f.period)))
-	if o < 0 {
-		o += f.period
-	}
-	for range f.dash {
-		if o < f.dash[k] || o == 0 && f.dash[k] == 0 {
-			break
-		}
-		o -= f.dash[k]
-		k = (k + 1) % len(f.dash)
-	}
-	return k, max(f.dash[k]-o, 0)
-}
-
 func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 	for i := range f.polys() {
 		poly := f.poly(i)
@@ -1106,16 +1186,20 @@ func fillInto(z *vec.Rasterizer, f *flatPath, x0, y0 float32) {
 }
 
 type strokeBufs struct {
-	line, dash, head [][2]float32
-	cuts             int
-	reach            float32
-	stroked          int
+	line    [][2]float32
+	dasher  geom.Dasher[float32]
+	reach   float32
+	stroked int
 }
 
 const strokeCutsMax = 1 << 16
 
 func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float32) {
-	b.cuts = 0
+	b.dasher.Cuts = 0
+	b.dasher.JoinClosed = true
+	b.dasher.MaxCuts = strokeCutsMax
+	b.dasher.AppendRemainderOnLimit = true
+	b.dasher.MinDist = 1.0 / 64
 	if len(f.dash) > 0 {
 		b.reach = f.reach(hw) + 1
 	}
@@ -1128,84 +1212,19 @@ func strokeInto(z *vec.Rasterizer, b *strokeBufs, f *flatPath, hw, x0, y0 float3
 		if closed && len(pts) > 2 && pts[0] == pts[len(pts)-1] {
 			pts = pts[:len(pts)-1]
 		}
-		if len(f.dash) == 0 || b.cuts >= strokeCutsMax {
+		if len(f.dash) == 0 || b.dasher.Cuts >= strokeCutsMax {
 			b.line = strokeLine(z, pts, closed, f, hw, [2]float32{1, 0})
 			continue
 		}
 		b.line = pts
-		strokeDashes(z, b, pts, closed, f, hw, f.phase[i])
-	}
-}
-
-func strokeDashes(z *vec.Rasterizer, b *strokeBufs, pts [][2]float32, closed bool, f *flatPath, hw, phase float32) {
-	k, left := f.dashAt(phase)
-	on := k%2 == 0
-	n := len(pts)
-	segs := n - 1
-	if closed && n > 1 {
-		segs = n
-	}
-	first, waiting := true, false
-	dash := b.dash[:0]
-	if on {
-		dash = append(dash, pts[0])
-	}
-	dir := [2]float32{1, 0}
-	for s := range segs {
-		a, c := pts[s], pts[(s+1)%n]
-		l := dist(a, c)
-		dir = [2]float32{(c[0] - a[0]) / l, (c[1] - a[1]) / l}
-		pos := float32(0)
-		for l-pos > left {
-			pos += left
-			t := pos / l
-			pt := [2]float32{a[0] + (c[0]-a[0])*t, a[1] + (c[1]-a[1])*t}
-			if on {
-				dash = appendApart(dash, pt)
-				if first && closed && len(dash) > 0 && dash[0] == pts[0] {
-					b.head, dash = dash, b.head[:0]
-					waiting = true
-				} else {
-					dash = strokeDash(z, b, dash, f, hw, dir)[:0]
-				}
-			} else {
-				dash = append(dash, pt)
-			}
-			first = false
-			if b.cuts++; b.cuts >= strokeCutsMax {
-				dash = append(dash[:0], pt)
-				for j := s + 1; j <= segs; j++ {
-					dash = appendApart(dash, pts[j%n])
-				}
-				dash = strokeDash(z, b, dash, f, hw, dir)[:0]
-				if waiting {
-					b.head = strokeDash(z, b, b.head, f, hw, dir)
-				}
-				b.dash = dash
+		b.dasher.Dash(pts, closed, f.dash, f.period, f.phase[i], func(seg [][2]float32, dir [2]float32, fullClosed bool) {
+			if fullClosed {
+				b.line = strokeLine(z, seg, true, f, hw, dir)
 				return
 			}
-			on, k = !on, (k+1)%len(f.dash)
-			left = f.dash[k]
-		}
-		left -= l - pos
-		if on {
-			dash = appendApart(dash, c)
-		}
+			strokeDash(z, b, seg, f, hw, dir)
+		})
 	}
-	switch {
-	case on && first && closed:
-		b.line = strokeLine(z, pts, true, f, hw, dir)
-	case on && waiting:
-		dash = strokeDash(z, b, append(dash, b.head[1:]...), f, hw, dir)
-	default:
-		if on {
-			dash = strokeDash(z, b, dash, f, hw, dir)
-		}
-		if waiting {
-			b.head = strokeDash(z, b, b.head, f, hw, dir)
-		}
-	}
-	b.dash = dash[:0]
 }
 
 func strokeDash(z *vec.Rasterizer, b *strokeBufs, dash [][2]float32, f *flatPath, hw float32, dir [2]float32) [][2]float32 {
@@ -1223,13 +1242,6 @@ func strokeDash(z *vec.Rasterizer, b *strokeBufs, dash [][2]float32, f *flatPath
 	}
 	b.stroked++
 	return strokeLine(z, dash, false, f, hw, dir)
-}
-
-func appendApart(dash [][2]float32, pt [2]float32) [][2]float32 {
-	if n := len(dash); n > 0 && dist(dash[n-1], pt) < 1.0/64 {
-		return dash
-	}
-	return append(dash, pt)
 }
 
 func appendPoint(pts [][2]float32, pt [2]float32) [][2]float32 {

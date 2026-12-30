@@ -3,11 +3,8 @@ package haruhikage
 import (
 	"fmt"
 	"math"
-	"strings"
-	"sync"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/widecolor"
 	mcolor "github.com/AnonTokyoLabs/haruhikage/math/color"
 )
 
@@ -50,42 +47,67 @@ func Hex(s string) Color {
 
 // ParseHex parses "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa" (leading # optional).
 func ParseHex(s string) (Color, error) {
-	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
-	var v [8]uint8
-	for i := 0; i < len(h) && i < len(v); i++ {
-		d, ok := hexDigit(h[i])
-		if !ok {
-			return Color{}, fmt.Errorf("haruhikage: invalid color %q", s)
-		}
-		v[i] = d
+	r, g, b, a, ok := mcolor.ParseHex(s)
+	if !ok {
+		return Color{}, fmt.Errorf("haruhikage: invalid color %q", s)
 	}
-	switch len(h) {
-	case 3, 4:
-		a := uint8(15)
-		if len(h) == 4 {
-			a = v[3]
-		}
-		return Color{R: v[0] * 17, G: v[1] * 17, B: v[2] * 17, A: a * 17, set: true}, nil
-	case 6, 8:
-		a := uint8(255)
-		if len(h) == 8 {
-			a = v[6]<<4 | v[7]
-		}
-		return Color{R: v[0]<<4 | v[1], G: v[2]<<4 | v[3], B: v[4]<<4 | v[5], A: a, set: true}, nil
-	}
-	return Color{}, fmt.Errorf("haruhikage: invalid color %q", s)
+	return Color{R: r, G: g, B: b, A: a, set: true}, nil
 }
 
-func hexDigit(c byte) (uint8, bool) {
+func parseHexByte(hi, lo byte) (byte, bool) {
+	h, ok1 := parseHexNibble(hi)
+	l, ok2 := parseHexNibble(lo)
+	return h<<4 | l, ok1 && ok2
+}
+
+func parseHexNibble(c byte) (byte, bool) {
 	switch {
-	case '0' <= c && c <= '9':
+	case c >= '0' && c <= '9':
 		return c - '0', true
-	case 'a' <= c && c <= 'f':
+	case c >= 'a' && c <= 'f':
 		return c - 'a' + 10, true
-	case 'A' <= c && c <= 'F':
+	case c >= 'A' && c <= 'F':
 		return c - 'A' + 10, true
+	default:
+		return 0, false
 	}
-	return 0, false
+}
+
+// ParseColor parses any CSS color string: #rgb/#rgba/#rrggbb/#rrggbbaa,
+// transparent, CSS named colors, rgb()/rgba(), hsl()/hsla(), or oklch().
+func ParseColor(s string) (Color, error) {
+	if len(s) == 7 && s[0] == '#' {
+		r, ok1 := parseHexByte(s[1], s[2])
+		g, ok2 := parseHexByte(s[3], s[4])
+		b, ok3 := parseHexByte(s[5], s[6])
+		if ok1 && ok2 && ok3 {
+			return Color{R: r, G: g, B: b, A: 255, set: true}, nil
+		}
+	} else if len(s) == 9 && s[0] == '#' {
+		r, ok1 := parseHexByte(s[1], s[2])
+		g, ok2 := parseHexByte(s[3], s[4])
+		b, ok3 := parseHexByte(s[5], s[6])
+		a, ok4 := parseHexByte(s[7], s[8])
+		if ok1 && ok2 && ok3 && ok4 {
+			return Color{R: r, G: g, B: b, A: a, set: true}, nil
+		}
+	}
+	r, g, b, a, wide, ok := mcolor.ParseCSS(s)
+	if !ok {
+		return Color{}, fmt.Errorf("haruhikage: invalid color %q", s)
+	}
+	if wide {
+		c := fromWide(float32(r), float32(g), float32(b))
+		c.A = alphaByte(float32(a))
+		return c, nil
+	}
+	return Color{
+		R:   alphaByte(float32(r)),
+		G:   alphaByte(float32(g)),
+		B:   alphaByte(float32(b)),
+		A:   alphaByte(float32(a)),
+		set: true,
+	}, nil
 }
 
 func alphaByte(a float32) uint8 {
@@ -182,8 +204,6 @@ type wideRGB [3]int16
 
 const wideOne = 1 << 13
 
-var wideOnce sync.Once
-
 func (w wideRGB) ok() bool { return w != wideRGB{} }
 
 func (w wideRGB) rgb() (r, g, b float32) {
@@ -210,7 +230,6 @@ func fromWide(r, g, b float32) Color {
 	l, c, h := mcolor.Oklch(mcolor.Oklab(mcolor.SRGBToLinear(float64(r)), mcolor.SRGBToLinear(float64(g)), mcolor.SRGBToLinear(float64(b))))
 	lr, lg, lb := mcolor.MapGamut(mcolor.SRGB, l, c, h)
 	byteOf := func(v float64) uint8 { return uint8(mcolor.LinearToSRGB(v)*255 + 0.5) }
-	wideOnce.Do(func() { widecolor.Made() })
 	return Color{R: byteOf(lr), G: byteOf(lg), B: byteOf(lb), A: 255, set: true, wide: w}
 }
 

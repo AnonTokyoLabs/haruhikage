@@ -14,7 +14,7 @@ import (
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	mcolor "github.com/AnonTokyoLabs/haruhikage/math/color"
-	"github.com/AnonTokyoLabs/haruhikage/math/lin"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 //go:embed gfx3d_core.shader
@@ -87,12 +87,12 @@ var (
 	coreCommonSrc string
 	coreBuiltSrc  string
 
-	hlslSrcOnce          sync.Once
-	hlslFullSrc          string
-	hlslCommonSrc        string
-	hlslCustomShellHdr   string
-	hlslCustomVSEntries  string
-	hlslCustomPSEntries  string
+	hlslSrcOnce         sync.Once
+	hlslFullSrc         string
+	hlslCommonSrc       string
+	hlslCustomShellHdr  string
+	hlslCustomVSEntries string
+	hlslCustomPSEntries string
 )
 
 func normalizeLF(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -192,8 +192,8 @@ type DrawItem struct {
 	Order    int32
 	ShaderID uint64
 	MeshID   uint64
-	MatKind  scene.MaterialKind3D
-	Side     scene.Side3D
+	MatKind  scene3d.MaterialKind
+	Side     scene3d.Side
 	DepthW   bool
 	DepthT   bool
 }
@@ -254,21 +254,14 @@ func assembleCustomShader(stageMacro string, shadowPass bool, prefix, shellHeade
 	return b.String()
 }
 
-func BuildCustomVSSource(sh *scene.Shader3D) string {
+func BuildCustomVSSource(sh *scene3d.Shader) string {
 	initHLSL()
 	return assembleCustomShader("#define AM_STAGE_VS 1\n", false, hlslCommonSrc, hlslCustomShellHdr, sh.HLSLUniforms, "", sh.HLSLHelpers, sh.HLSLDisplace, hlslCustomVSEntries)
 }
 
-func BuildCustomPSSource(sh *scene.Shader3D, shadowPass bool) string {
+func BuildCustomPSSource(sh *scene3d.Shader, shadowPass bool) string {
 	initHLSL()
 	return assembleCustomShader("#define AM_STAGE_PS 1\n", shadowPass, hlslCommonSrc, hlslCustomShellHdr, sh.HLSLUniforms, "", sh.HLSLHelpers, sh.HLSLSurface, hlslCustomPSEntries)
-}
-
-func SameTexSlot(a, b scene.TextureSlot3D) bool {
-	return a.Image == b.Image &&
-		a.WrapS == b.WrapS && a.WrapT == b.WrapT &&
-		a.Repeat == b.Repeat && a.Offset == b.Offset && a.Center == b.Center &&
-		a.Rotation == b.Rotation && a.FlipY == b.FlipY && a.SRGB == b.SRGB && a.Nearest == b.Nearest
 }
 
 func sameCustomShaderBindings(ma, mb *scene.Material3D) bool {
@@ -276,10 +269,8 @@ func sameCustomShaderBindings(ma, mb *scene.Material3D) bool {
 		return false
 	}
 	if ma.Shader != nil && ma.Shader.TexCount > 0 {
-		for k := range 7 {
-			if !SameTexSlot(ma.ShaderTextures[k], mb.ShaderTextures[k]) {
-				return false
-			}
+		if ma.ShaderTextures != mb.ShaderTextures {
+			return false
 		}
 	}
 	return true
@@ -308,17 +299,13 @@ func CanCoalesceDraws(a, b *scene.DrawCmd3D) (ok bool, bakeColor bool) {
 		ma.EnvMapIntensity != mb.EnvMapIntensity || ma.NormalScale != mb.NormalScale ||
 		ma.AOIntensity != mb.AOIntensity ||
 		ma.Specular != mb.Specular || ma.SpecularPower != mb.SpecularPower ||
-		ma.SphereMode != mb.SphereMode || ma.EdgeSize != mb.EdgeSize ||
-		!SameTexSlot(ma.Map, mb.Map) ||
-		!SameTexSlot(ma.NormalMap, mb.NormalMap) ||
-		!SameTexSlot(ma.RoughnessMap, mb.RoughnessMap) ||
-		!SameTexSlot(ma.MetalnessMap, mb.MetalnessMap) ||
-		!SameTexSlot(ma.EmissiveMap, mb.EmissiveMap) ||
-		!SameTexSlot(ma.AOMap, mb.AOMap) ||
-		!SameTexSlot(ma.AlphaMap, mb.AlphaMap) ||
-		!SameTexSlot(ma.ToonMap, mb.ToonMap) ||
-		!SameTexSlot(ma.SphereMap, mb.SphereMap) {
+		ma.SphereMode != mb.SphereMode || ma.EdgeSize != mb.EdgeSize {
 		return false, false
+	}
+	for ch := range 9 {
+		if *ma.TexSlot(ch) != *mb.TexSlot(ch) {
+			return false, false
+		}
 	}
 	if ma.Color != mb.Color {
 		if ma.AlphaTest > 0 {
@@ -375,7 +362,7 @@ func CanCoalesceShadowDraws(a, b *scene.DrawCmd3D, aItem, bItem ShadowItem) bool
 	if aItem.UseCustom && !sameCustomShaderBindings(ma, mb) {
 		return false
 	}
-	if ma.AlphaTest > 0 && (ma.Color[3] != mb.Color[3] || !SameTexSlot(ma.Map, mb.Map) || !SameTexSlot(ma.AlphaMap, mb.AlphaMap)) {
+	if ma.AlphaTest > 0 && (ma.Color[3] != mb.Color[3] || ma.Map != mb.Map || ma.AlphaMap != mb.AlphaMap) {
 		return false
 	}
 	return true
@@ -391,7 +378,7 @@ func BuildShadowBatches(
 	batches = batches[:0]
 	for i := range draws {
 		d := &draws[i]
-		if !d.CastShadow || d.Material.Kind == scene.MaterialEdge || len(d.Instances) == 0 || !hasMesh(i) {
+		if !d.CastShadow || d.Material.Kind == scene3d.MaterialEdge || len(d.Instances) == 0 || !hasMesh(i) {
 			continue
 		}
 		sh := d.Material.Shader
@@ -496,7 +483,7 @@ func PackMaterial(m *scene.Material3D, hasTangent, receiveShadow, bakeColor bool
 	pbr1 := [4]float32{envInt, aoInt, m.AlphaTest, m.EdgeSize}
 	flags1 := [4]float32{nScale[0], nScale[1], BoolF32(m.Transparent), BoolF32(m.ToneMapped)}
 	texMask0 := [4]float32{BoolF32(m.Map.Image != nil), BoolF32(m.NormalMap.Image != nil), BoolF32(m.RoughnessMap.Image != nil), BoolF32(m.MetalnessMap.Image != nil)}
-	if m.Kind == scene.MaterialToon {
+	if m.Kind == scene3d.MaterialToon {
 		spPow := m.SpecularPower
 		if spPow <= 0 {
 			spPow = 5
@@ -525,7 +512,7 @@ func PackMaterial(m *scene.Material3D, hasTangent, receiveShadow, bakeColor bool
 	}
 }
 
-func PackLights(l *scene.LightRig3D) CBLights {
+func PackLights(l *scene3d.LightRig) CBLights {
 	ambI, hemiI := l.Ambient[3], l.HemiSky[3]
 	hd := l.HemiDir
 	if hd == [3]float32{} {
@@ -573,25 +560,8 @@ func BoolF32(b bool) float32 {
 	return 0
 }
 
-func DrawIndexRange(d *scene.DrawCmd3D, total uint32) (start, count uint32) {
-	if d.IndexStart >= total {
-		return 0, 0
-	}
-	rem := total - d.IndexStart
-	if d.IndexCount == 0 || d.IndexCount > rem {
-		return d.IndexStart, rem
-	}
-	return d.IndexStart, d.IndexCount
-}
-
 func Clamp01f(v float32) float32 { return min(max(v, 0), 1) }
 
 func SRGBToLinearScalar(c float32) float32 {
 	return mcolor.SRGBToLinear32(Clamp01f(c))
 }
-
-func RemapGLToZO(m [16]float32) [16]float32    { return lin.Mat4(m).RemapGLToZO() }
-func MulMat4Col(a, b [16]float32) [16]float32 { return lin.Mat4(a).Mul(b) }
-
-// InvertMat4Col computes the inverse of a column-major 4x4 matrix via adjugate cofactors.
-func InvertMat4Col(m [16]float32) [16]float32 { return lin.Mat4(m).Invert() }

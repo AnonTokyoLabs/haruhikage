@@ -1,10 +1,12 @@
 package haruhikage_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"math"
 	"os"
@@ -13,6 +15,9 @@ import (
 	"time"
 
 	h "github.com/AnonTokyoLabs/haruhikage"
+	"github.com/AnonTokyoLabs/haruhikage/audio"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 	"github.com/AnonTokyoLabs/haruhikage/shader"
 )
 
@@ -38,11 +43,11 @@ func TestStill2DAndGPUParity(t *testing.T) {
 		Background: h.Hex("#101420"),
 		Draw: func(p *h.Painter, f h.Frame) {
 			// Solid rounded fill + border
-			p.Fill(h.Rect{X: 10, Y: 10, W: 50, H: 40}, h.Hex("#ff4060"), 6)
-			p.Border(h.Rect{X: 10, Y: 10, W: 50, H: 40}, h.White, 2, 6)
+			p.Fill(geom.Rect{X: 10, Y: 10, W: 50, H: 40}, h.Hex("#ff4060"), 6)
+			p.Border(geom.Rect{X: 10, Y: 10, W: 50, H: 40}, h.White, 2, 6)
 
 			// Linear gradient
-			p.FillGradient(h.Rect{X: 70, Y: 10, W: 80, H: 40}, h.LinearGradient{
+			p.FillGradient(geom.Rect{X: 70, Y: 10, W: 80, H: 40}, h.LinearGradient{
 				From: h.Hex("#3b82f6"), To: h.Hex("#ec4899"), Angle: 90, Oklab: true,
 			}, 4)
 
@@ -51,13 +56,13 @@ func TestStill2DAndGPUParity(t *testing.T) {
 			star.Circle(35, 85, 20)
 			p.FillPath(&star, h.Hex("#facc15"))
 
-			p.ClipTransformed(h.Rotation(20).Around(110, 85), h.Rect{X: 90, Y: 65, W: 40, H: 40}, 4, func() {
-				p.Fill(h.Rect{X: 80, Y: 55, W: 60, H: 60}, h.Hex("#22c55e"), 0)
+			p.ClipTransformed(geom.Rotation(20).Around(110, 85), geom.Rect{X: 90, Y: 65, W: 40, H: 40}, 4, func() {
+				p.Fill(geom.Rect{X: 80, Y: 55, W: 60, H: 60}, h.Hex("#22c55e"), 0)
 			})
 
 			// Bitmap + SVG
-			p.Image(bmp, h.Rect{X: 136, Y: 96, W: 16, H: 16}, h.Contain)
-			p.Image(svgDoc, h.Rect{X: 136, Y: 64, W: 20, H: 20}, h.Contain)
+			p.Image(bmp, geom.Rect{X: 136, Y: 96, W: 16, H: 16}, h.Contain)
+			p.Image(svgDoc, geom.Rect{X: 136, Y: 64, W: 20, H: 20}, h.Contain)
 		},
 	}
 
@@ -138,8 +143,8 @@ func TestTextAndRasterizeSpan(t *testing.T) {
 
 func TestCanvas2DAndCanvas3D(t *testing.T) {
 	// Triangle mesh facing the camera at z = 0
-	mesh := h.NewMesh3D(
-		[]h.Vertex3D{
+	mesh := scene3d.NewMesh(
+		[]scene3d.Vertex{
 			{Pos: [3]float32{0, 0.7, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0.5, 0}},
 			{Pos: [3]float32{-0.7, -0.7, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{0, 1}},
 			{Pos: [3]float32{0.7, -0.7, 0}, Normal: [3]float32{0, 0, 1}, UV: [2]float32{1, 1}},
@@ -184,11 +189,11 @@ func TestCanvas2DAndCanvas3D(t *testing.T) {
 				Background: h.Black,
 				Draw: func(p *h.Painter, f h.Frame) {
 					cv2.Draw(p, func(cp *h.Painter) {
-						cp.Fill(h.Rect{X: 0, Y: 0, W: 64, H: 64}, h.Hex("#0088ff"), 0)
+						cp.Fill(geom.Rect{X: 0, Y: 0, W: 64, H: 64}, h.Hex("#0088ff"), 0)
 					})
 					cv3.Draw3D(p, h.Frame3D{
 						ClearColor: [4]float32{0.05, 0.05, 0.1, 1},
-						Camera: h.Camera3D{
+						Camera: scene3d.Camera{
 							View:     viewMat,
 							Proj:     projMat,
 							Position: [3]float32{0, 0, 2.5},
@@ -200,20 +205,20 @@ func TestCanvas2DAndCanvas3D(t *testing.T) {
 							{
 								Mesh: mesh,
 								Material: h.Material3D{
-									Kind:      h.MaterialBasic,
+									Kind:      scene3d.MaterialBasic,
 									Color:     [4]float32{1, 0.2, 0.2, 1},
-									Side:      h.SideDouble,
+									Side:      scene3d.SideDouble,
 									DepthTest: true, DepthWrite: true,
 								},
-								Instances: []h.Instance3D{{
+								Instances: []scene3d.Instance{{
 									World: identityMat,
 									Color: [4]float32{1, 1, 1, 1},
 								}},
 							},
 						},
 					})
-					p.Image(cv3.Bitmap(), h.Rect{W: 128, H: 128}, h.FillBox)
-					p.Image(cv2.Bitmap(), h.Rect{X: 0, Y: 0, W: 32, H: 32}, h.FillBox)
+					p.Image(cv3.Bitmap(), geom.Rect{W: 128, H: 128}, h.FillBox)
+					p.Image(cv2.Bitmap(), geom.Rect{X: 0, Y: 0, W: 32, H: 32}, h.FillBox)
 				},
 			}
 			img, err := h.Still(comp, 0, h.Options{Renderer: tc.r})
@@ -235,31 +240,26 @@ func TestCanvas2DAndCanvas3D(t *testing.T) {
 }
 
 func TestCustomShaderAndLayerEffect(t *testing.T) {
-	fillShader := shader.MustCompile(`package main
+	fillShader := shader.MustCompile(`
+const Tint = uniform.vec4();
 
-var Tint vec4
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	return Tint
+function Fragment(pos, ctx) {
+	return Tint;
 }
 `)
-	invertFX := shader.MustCompile(`package main
-
-func ColorEffect(pos vec2, color vec4) vec4 {
-	return vec4(color.a - color.r, color.a - color.g, color.a - color.b, color.a)
+	invertFX := shader.MustCompile(`
+function ColorEffect(pos, color) {
+	return vec4(color.a - color.r, color.a - color.g, color.a - color.b, color.a);
 }
 `)
-	tintU := fillShader.Uniform("Tint")
-
 	comp := h.Composition{
 		Width: 120, Height: 60, FPS: 30, Frames: 1,
 		Background: h.Black,
 		Draw: func(p *h.Painter, f h.Frame) {
-			vals := fillShader.NewValues().Color(tintU, h.RGB(40, 200, 100))
-			fillShader.Draw(p, h.Rect{X: 0, Y: 0, W: 60, H: 60}, shader.Options{Values: vals})
+			fillShader.Draw(p, geom.Rect{X: 0, Y: 0, W: 60, H: 60}, shader.Options{Uniforms: map[string]any{"Tint": h.RGB(40, 200, 100)}})
 
-			p.Layer(h.Rect{X: 60, Y: 0, W: 60, H: 60}, invertFX.Effect(shader.Options{ExactLayerSize: true}), func(lp *h.Painter) {
-				lp.Fill(h.Rect{X: 60, Y: 0, W: 60, H: 60}, h.RGB(255, 0, 0), 0)
+			p.Layer(geom.Rect{X: 60, Y: 0, W: 60, H: 60}, invertFX.Effect(shader.Options{ExactLayerSize: true}), func(lp *h.Painter) {
+				lp.Fill(geom.Rect{X: 60, Y: 0, W: 60, H: 60}, h.RGB(255, 0, 0), 0)
 			})
 		},
 	}
@@ -296,7 +296,7 @@ func TestMotionBlurGPUMatchesCPU(t *testing.T) {
 		MotionBlur: h.MotionBlur{Samples: 8, Shutter: 180},
 		Draw: func(p *h.Painter, f h.Frame) {
 			x := float32(f.Interpolate([]float64{0, 9}, []float64{8, 100}))
-			p.Fill(h.Rect{X: x, Y: 16, W: 24, H: 32}, h.White, 0)
+			p.Fill(geom.Rect{X: x, Y: 16, W: 24, H: 32}, h.White, 0)
 		},
 	}
 
@@ -336,7 +336,7 @@ func TestWorkersAndPlayerAndImages(t *testing.T) {
 		Width: 64, Height: 48, FPS: 30, Frames: 12,
 		Draw: func(p *h.Painter, f h.Frame) {
 			r := uint8(f.Index() * 20)
-			p.Fill(h.Rect{W: 64, H: 48}, h.RGB(r, 40, 200), 0)
+			p.Fill(geom.Rect{W: 64, H: 48}, h.RGB(r, 40, 200), 0)
 		},
 	}
 
@@ -393,17 +393,83 @@ func TestWorkersAndPlayerAndImages(t *testing.T) {
 		t.Fatalf("expected io.EOF at end, got %v", err)
 	}
 
-	// PNG Images export
+	// PNG Images export (opaque RGB + transparent premultiplied RGBA round-trip)
 	dir := t.TempDir()
 	pattern := filepath.Join(dir, "frame-%03d.png")
 	if err := h.Images(context.Background(), comp, pattern, h.Options{Renderer: h.CPU, From: 0, To: 3}); err != nil {
 		t.Fatalf("Images failed: %v", err)
 	}
 	for i := range 3 {
-		info, err := os.Stat(filepath.Join(dir, "frame-00"+string(rune('0'+i))+".png"))
-		if err != nil || info.Size() == 0 {
-			t.Fatalf("missing or empty PNG for frame %d: %v", i, err)
+		p := filepath.Join(dir, "frame-00"+string(rune('0'+i))+".png")
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatalf("open PNG frame %d: %v", i, err)
 		}
+		img, err := png.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatalf("decode PNG frame %d: %v", i, err)
+		}
+		r, g, b, a := img.At(10, 10).RGBA()
+		if uint8(r>>8) != uint8(i*20) || uint8(g>>8) != 40 || uint8(b>>8) != 200 || uint8(a>>8) != 255 {
+			t.Fatalf("frame %d pixel = (%d,%d,%d,%d), want (%d,40,200,255)", i, r>>8, g>>8, b>>8, a>>8, i*20)
+		}
+	}
+
+	transComp := h.Composition{
+		Width: 64, Height: 32, FPS: 30, Frames: 1, Transparent: true,
+		Draw: func(p *h.Painter, _ h.Frame) {
+			p.Fill(geom.Rect{X: 8, Y: 4, W: 24, H: 16}, h.RGBA(200, 100, 50, 0.5), 0)
+		},
+	}
+	transPat := filepath.Join(dir, "trans-%03d.png")
+	if err := h.Images(context.Background(), transComp, transPat, h.Options{Renderer: h.CPU}); err != nil {
+		t.Fatalf("transparent Images failed: %v", err)
+	}
+	tf, err := os.Open(filepath.Join(dir, "trans-000.png"))
+	if err != nil {
+		t.Fatalf("open transparent PNG: %v", err)
+	}
+	timg, err := png.Decode(tf)
+	tf.Close()
+	if err != nil {
+		t.Fatalf("decode transparent PNG: %v", err)
+	}
+	if _, _, _, a := timg.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("expected transparent corner alpha=0, got %d", a>>8)
+	}
+	nrgba, ok := timg.(*image.NRGBA)
+	if !ok {
+		t.Fatalf("expected *image.NRGBA for transparent PNG, got %T", timg)
+	}
+	px := nrgba.NRGBAAt(16, 10)
+	if px.A < 126 || px.A > 129 || px.R < 198 || px.R > 202 || px.G < 98 || px.G > 102 || px.B < 48 || px.B > 52 {
+		t.Fatalf("unexpected transparent PNG pixel %+v", px)
+	}
+
+	// Raw pixel streaming (RawRGB24, transparent RawRGBA, RawBGRA)
+	var rgbBuf bytes.Buffer
+	if err := h.Raw(context.Background(), comp, &rgbBuf, h.RawRGB24, h.Options{Renderer: h.CPU, From: 0, To: 2}); err != nil {
+		t.Fatalf("Raw RGB24 failed: %v", err)
+	}
+	if want := 2 * 64 * 48 * 3; rgbBuf.Len() != want {
+		t.Fatalf("Raw RGB24 len=%d, want %d", rgbBuf.Len(), want)
+	}
+	off := (64*48 + 10*64 + 10) * 3 // frame 1, pixel (10,10)
+	if b := rgbBuf.Bytes()[off : off+3]; b[0] != 20 || b[1] != 40 || b[2] != 200 {
+		t.Fatalf("Raw RGB24 frame 1 pixel = %v, want [20 40 200]", b)
+	}
+
+	var rgbaBuf bytes.Buffer
+	if err := h.Raw(context.Background(), transComp, &rgbaBuf, h.RawRGBA, h.Options{Renderer: h.CPU}); err != nil {
+		t.Fatalf("Raw RGBA failed: %v", err)
+	}
+	if want := 64 * 32 * 4; rgbaBuf.Len() != want {
+		t.Fatalf("Raw RGBA len=%d, want %d", rgbaBuf.Len(), want)
+	}
+	offA := (10*64 + 16) * 4
+	if b := rgbaBuf.Bytes()[offA : offA+4]; b[3] < 126 || b[3] > 129 || b[0] < 198 || b[0] > 202 || b[1] < 98 || b[1] > 102 || b[2] < 48 || b[2] > 52 {
+		t.Fatalf("Raw RGBA transparent pixel = %v, want ~[200 100 50 128]", b)
 	}
 }
 
@@ -414,7 +480,7 @@ func TestVideoExportWithAudio(t *testing.T) {
 	for i := range samples {
 		samples[i] = float32(0.25 * math.Sin(2*math.Pi*440*float64(i)/rate))
 	}
-	tone := h.SoundOf(rate, 1, samples)
+	tone := audio.NewSound(rate, 1, samples)
 
 	comp := h.Composition{
 		Width: 256, Height: 144, FPS: 30, Frames: 15,
@@ -424,7 +490,7 @@ func TestVideoExportWithAudio(t *testing.T) {
 		},
 		Draw: func(p *h.Painter, f h.Frame) {
 			x := float32(f.Interpolate([]float64{0, 14}, []float64{10, 110}))
-			p.Fill(h.Rect{X: x, Y: 25, W: 40, H: 40}, h.Hex("#6366f1"), 8)
+			p.Fill(geom.Rect{X: x, Y: 25, W: 40, H: 40}, h.Hex("#6366f1"), 8)
 		},
 	}
 
@@ -457,7 +523,7 @@ func TestVideoExportWithMotionBlur(t *testing.T) {
 		MotionBlur: h.MotionBlur{Samples: 4, Shutter: 180},
 		Draw: func(p *h.Painter, f h.Frame) {
 			x := float32(f.Interpolate([]float64{0, 9}, []float64{10, 110}))
-			p.Fill(h.Rect{X: x, Y: 25, W: 36, H: 40}, h.Hex("#38bdf8"), 6)
+			p.Fill(geom.Rect{X: x, Y: 25, W: 36, H: 40}, h.Hex("#38bdf8"), 6)
 		},
 	}
 	// Always verify MotionBlur frame accumulation (works on GPU/CPU regardless of system video encoder).

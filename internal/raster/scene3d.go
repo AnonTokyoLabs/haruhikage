@@ -5,6 +5,7 @@ import (
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"github.com/AnonTokyoLabs/haruhikage/math/lin"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 // renderScene3DCPU provides a lightweight deterministic CPU software z-buffer
@@ -34,23 +35,23 @@ func renderScene3DCPU(c *scene.Image) {
 		zbuf[i] = 1.0
 	}
 
-	proj := s3.Camera.Proj
+	proj := lin.Mat4(s3.Camera.Proj)
 	if s3.Camera.GLDepth {
-		proj = scene.RemapGLToZO(proj)
+		proj = proj.RemapGLToZO()
 	}
-	vp := scene.MulMat4Col(proj, s3.Camera.View)
+	vp := proj.Mul(s3.Camera.View)
 
 	lightDir := [3]float32{0.4, 0.7, 0.55}
 	if s3.Lights.DirCount > 0 {
-		lightDir = norm3(s3.Lights.DirLights[0].Dir)
+		lightDir = lin.Vec3(s3.Lights.DirLights[0].Dir).Norm()
 	}
 
 	for di := range s3.Draws {
 		d := &s3.Draws[di]
-		if d.Mesh == nil || len(d.Mesh.Vertices) == 0 || d.Material.Kind == scene.MaterialEdge {
+		if d.Mesh == nil || len(d.Mesh.Vertices) == 0 || d.Material.Kind == scene3d.MaterialEdge {
 			continue
 		}
-		start, count := scene.DrawIndexRange(d)
+		start, count := d.IndexRange()
 		if count < 3 {
 			continue
 		}
@@ -58,7 +59,7 @@ func renderScene3DCPU(c *scene.Image) {
 		idxs := d.Mesh.Indices[start : start+count]
 		for ii := range d.Instances {
 			inst := &d.Instances[ii]
-			mvp := scene.MulMat4Col(vp, inst.World)
+			mvp := vp.Mul(inst.World)
 
 			r0 := d.Material.Color[0] * inst.Color[0]
 			g0 := d.Material.Color[1] * inst.Color[1]
@@ -70,9 +71,9 @@ func renderScene3DCPU(c *scene.Image) {
 				if int(i0) >= len(verts) || int(i1) >= len(verts) || int(i2) >= len(verts) {
 					continue
 				}
-				c0 := mulMat4Vec4(mvp, [4]float32{verts[i0].Pos[0], verts[i0].Pos[1], verts[i0].Pos[2], 1})
-				c1 := mulMat4Vec4(mvp, [4]float32{verts[i1].Pos[0], verts[i1].Pos[1], verts[i1].Pos[2], 1})
-				c2 := mulMat4Vec4(mvp, [4]float32{verts[i2].Pos[0], verts[i2].Pos[1], verts[i2].Pos[2], 1})
+				c0 := mvp.MulVec4([4]float32{verts[i0].Pos[0], verts[i0].Pos[1], verts[i0].Pos[2], 1})
+				c1 := mvp.MulVec4([4]float32{verts[i1].Pos[0], verts[i1].Pos[1], verts[i1].Pos[2], 1})
+				c2 := mvp.MulVec4([4]float32{verts[i2].Pos[0], verts[i2].Pos[1], verts[i2].Pos[2], 1})
 				if c0[3] <= 1e-4 || c1[3] <= 1e-4 || c2[3] <= 1e-4 {
 					continue
 				}
@@ -81,17 +82,17 @@ func renderScene3DCPU(c *scene.Image) {
 				p2 := [3]float32{(c2[0]/c2[3]*0.5 + 0.5) * float32(w), (0.5 - c2[1]/c2[3]*0.5) * float32(h), c2[2] / c2[3]}
 
 				area := (p1[0]-p0[0])*(p2[1]-p0[1]) - (p1[1]-p0[1])*(p2[0]-p0[0])
-				if d.Material.Side == scene.SideFront && area > 0 || d.Material.Side == scene.SideBack && area < 0 || math.Abs(float64(area)) < 1e-5 {
+				if d.Material.Side == scene3d.SideFront && area > 0 || d.Material.Side == scene3d.SideBack && area < 0 || math.Abs(float64(area)) < 1e-5 {
 					continue
 				}
 
 				shade := float32(1.0)
-				if d.Material.Kind != scene.MaterialBasic {
-					n := norm3([3]float32{
+				if d.Material.Kind != scene3d.MaterialBasic {
+					n := lin.Vec3{
 						verts[i0].Normal[0] + verts[i1].Normal[0] + verts[i2].Normal[0],
 						verts[i0].Normal[1] + verts[i1].Normal[1] + verts[i2].Normal[1],
 						verts[i0].Normal[2] + verts[i1].Normal[2] + verts[i2].Normal[2],
-					})
+					}.Norm()
 					shade = 0.25 + 0.75*max(n[0]*lightDir[0]+n[1]*lightDir[1]+n[2]*lightDir[2], 0)
 				}
 				sr := to8(toSRGB(clamp01(r0*shade+d.Material.Emissive[0]*d.Material.Emissive[3])) * a0)
@@ -143,6 +144,3 @@ func renderScene3DCPU(c *scene.Image) {
 	}
 	c.PixVersion = c.Version()
 }
-
-func mulMat4Vec4(m [16]float32, v [4]float32) [4]float32 { return lin.Mat4(m).MulVec4(v) }
-func norm3(v [3]float32) [3]float32                      { return lin.Vec3(v).Norm() }

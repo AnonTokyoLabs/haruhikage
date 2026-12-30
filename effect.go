@@ -8,6 +8,7 @@ import (
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
 	"github.com/AnonTokyoLabs/haruhikage/internal/raster"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 const (
@@ -38,8 +39,8 @@ type EffectBackdrop struct {
 // LayerEffect draws an offscreen layer's content through a custom effect
 // (such as shader.Effect) via Painter.Layer.
 type LayerEffect interface {
-	EffectMargin() Point
-	PaintEffect(p *Painter, box Rect, content *Bitmap, inset Point)
+	EffectMargin() geom.Point
+	PaintEffect(p *Painter, box geom.Rect, content *Bitmap, inset geom.Point)
 }
 
 // ExactLayerSizeEffect is an optional interface a LayerEffect can implement
@@ -61,7 +62,7 @@ func (p *Painter) EffectColor(c Color) (srgb, wide [4]float32) {
 }
 
 // EffectBackdrop computes the backdrop sampling transform for an effect over r.
-func (p *Painter) EffectBackdrop(r Rect, blur float32, inset Point) EffectBackdrop {
+func (p *Painter) EffectBackdrop(r geom.Rect, blur float32, inset geom.Point) EffectBackdrop {
 	rect := p.snap(r)
 	m := p.xf
 	bk := scene.BackdropOf(m.Bounds(rect), blur, p.s.Width, p.s.Height)
@@ -101,7 +102,7 @@ func (p *Painter) EffectWords(n int) []uint32 {
 
 // Effect paints a raw backdrop or shader scene.Effect over rounded rectangle r.
 // Used by internal packages such as haruhikage/glass.
-func (p *Painter) Effect(fx *scene.Effect, r Rect, radii [4]float32, blur float32, params [5][4]float32) {
+func (p *Painter) Effect(fx *scene.Effect, r geom.Rect, radii [4]float32, blur float32, params [5][4]float32) {
 	if fx == nil || r.W <= 0 || r.H <= 0 {
 		return
 	}
@@ -116,7 +117,7 @@ func (p *Painter) Effect(fx *scene.Effect, r Rect, radii [4]float32, blur float3
 }
 
 // ShaderEffect fills rounded rectangle r with a compiled shader effect.
-func (p *Painter) ShaderEffect(fx *scene.Effect, r Rect, radius float32, in ShaderInput) {
+func (p *Painter) ShaderEffect(fx *scene.Effect, r geom.Rect, radius float32, in ShaderInput) {
 	if fx == nil || r.W <= 0 || r.H <= 0 {
 		return
 	}
@@ -131,7 +132,7 @@ func (p *Painter) ShaderEffect(fx *scene.Effect, r Rect, radius float32, in Shad
 }
 
 // ShaderInstances draws many instanced quads with a single GPU instanced draw call.
-func (p *Painter) ShaderInstances(fx *scene.Effect, quads []Rect, data []float32, stride int, radius float32, in ShaderInput) {
+func (p *Painter) ShaderInstances(fx *scene.Effect, quads []geom.Rect, data []float32, stride int, radius float32, in ShaderInput) {
 	if fx == nil || len(quads) == 0 || stride < 0 || stride > scene.MaxInstanceData || len(data) < len(quads)*stride {
 		return
 	}
@@ -180,82 +181,11 @@ func (p *Painter) ShaderInstances(fx *scene.Effect, quads []Rect, data []float32
 	p.s.Effects = append(p.s.Effects, op)
 }
 
-// ShaderFill fills the coverage of text, paths, and icons painted by fn with fx.
-func (p *Painter) ShaderFill(fx *scene.Effect, box Rect, in ShaderInput, fn func()) {
-	if fx == nil || fn == nil {
-		return
-	}
-	start := len(p.s.Ops)
-	opaque := p.opaque
-	p.opaque = false
-	fn()
-	p.opaque = opaque
-	origin := p.snap(box)
-	at := p.xf
-	tail := append([]scene.Op(nil), p.s.Ops[start:]...)
-	p.s.Ops = p.s.Ops[:start]
-	for _, op := range tail {
-		if op.Kind != scene.OpGlyphs || op.End <= op.Start {
-			p.s.Ops = append(p.s.Ops, op)
-			continue
-		}
-		masks := int32(len(p.s.Glyphs))
-		var bounds scene.Rect
-		for _, g := range p.s.Glyphs[op.Start:op.End] {
-			if g.Colored {
-				continue
-			}
-			g.Subpixel = false
-			p.s.Glyphs = append(p.s.Glyphs, g)
-			gb := scene.Rect{X: float32(math.Floor(float64(g.X))), Y: float32(math.Floor(float64(g.Y))), W: g.W + 1, H: g.H + 1}
-			if masks == int32(len(p.s.Glyphs))-1 {
-				bounds = gb
-			} else {
-				x0, y0 := min(bounds.X, gb.X), min(bounds.Y, gb.Y)
-				x1, y1 := max(bounds.X+bounds.W, gb.X+gb.W), max(bounds.Y+bounds.H, gb.Y+gb.H)
-				bounds = scene.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-			}
-		}
-		end := int32(len(p.s.Glyphs))
-		if end == masks {
-			p.s.Ops = append(p.s.Ops, op)
-			continue
-		}
-		ox, oy := origin.X, origin.Y
-		if op.Transform != at {
-			if inv, ok := op.Transform.Inverse(); ok {
-				ox, oy = inv.Point(at.Point(ox, oy))
-			}
-		}
-		p.s.Ops = append(p.s.Ops, scene.Op{
-			Kind:      scene.OpEffect,
-			Rect:      bounds,
-			Transform: op.Transform,
-			Start:     int32(len(p.s.Effects)),
-			Opacity:   op.Opacity,
-		})
-		fop := in.op(fx)
-		fop.Glyphs, fop.Origin = [2]int32{masks, end}, [2]float32{ox, oy}
-		p.s.Effects = append(p.s.Effects, fop)
-		if end-masks < op.End-op.Start {
-			c := op
-			c.Start = int32(len(p.s.Glyphs))
-			for _, g := range p.s.Glyphs[op.Start:op.End] {
-				if g.Colored {
-					p.s.Glyphs = append(p.s.Glyphs, g)
-				}
-			}
-			c.End = int32(len(p.s.Glyphs))
-			p.s.Ops = append(p.s.Ops, c)
-		}
-	}
-}
-
 // Layer renders what fn paints inside box into an offscreen transient layer
 // and composites it back through fx (or directly if fx is nil).
-func (p *Painter) Layer(box Rect, fx LayerEffect, fn func(lp *Painter)) {
+func (p *Painter) Layer(box geom.Rect, fx LayerEffect, fn func(lp *Painter)) {
 	p.paintOffscreenLayerAt(box, fx, 0, 0, func(lp *Painter, ox, oy float32) {
-		lp.Transform(Translation(ox-box.X, oy-box.Y), func() {
+		lp.Transform(geom.Translation(ox-box.X, oy-box.Y), func() {
 			fn(lp)
 		})
 	})
@@ -265,15 +195,15 @@ func (p *Painter) Layer(box Rect, fx LayerEffect, fn func(lp *Painter)) {
 // (expanded by fx.EffectMargin()) and composites it back through fx. Unlike Layer,
 // fn receives the layer-local top-left (ox, oy) directly with no transform set on lp,
 // preserving exact glyph hinting.
-func (p *Painter) LayerAt(box Rect, fx LayerEffect, fn func(lp *Painter, ox, oy float32)) {
+func (p *Painter) LayerAt(box geom.Rect, fx LayerEffect, fn func(lp *Painter, ox, oy float32)) {
 	p.paintOffscreenLayerAt(box, fx, 0, 0, fn)
 }
 
 // Blur renders what fn paints inside box into an offscreen transient layer
 // and composites it back with a Gaussian blur of radius DIPs.
-func (p *Painter) Blur(box Rect, radius float32, fn func(lp *Painter)) {
+func (p *Painter) Blur(box geom.Rect, radius float32, fn func(lp *Painter)) {
 	p.paintOffscreenLayerAt(box, nil, max(radius, 0), 0, func(lp *Painter, ox, oy float32) {
-		lp.Transform(Translation(ox-box.X, oy-box.Y), func() {
+		lp.Transform(geom.Translation(ox-box.X, oy-box.Y), func() {
 			fn(lp)
 		})
 	})
@@ -281,7 +211,7 @@ func (p *Painter) Blur(box Rect, radius float32, fn func(lp *Painter)) {
 
 // BlurAt is like Blur but passes layer-local origin (ox, oy) to fn with no transform
 // set on lp, plus optional extra ink margin in DIPs.
-func (p *Painter) BlurAt(box Rect, radius, margin float32, fn func(lp *Painter, ox, oy float32)) {
+func (p *Painter) BlurAt(box geom.Rect, radius, margin float32, fn func(lp *Painter, ox, oy float32)) {
 	p.paintOffscreenLayerAt(box, nil, max(radius, 0), max(margin, 0), fn)
 }
 
@@ -289,7 +219,7 @@ func (p *Painter) BlurAt(box Rect, radius, margin float32, fn func(lp *Painter, 
 // its painted operations overlap (preventing children from showing through each
 // other or through their parent background), and falls back to flat per-op opacity
 // when operations do not overlap or contain backdrop effects (such as glass).
-func (p *Painter) OpacityGroup(box Rect, opacity, margin float32, fn func(lp *Painter, ox, oy float32)) {
+func (p *Painter) OpacityGroup(box geom.Rect, opacity, margin float32, fn func(lp *Painter, ox, oy float32)) {
 	if fn == nil || box.W <= 0 || box.H <= 0 {
 		return
 	}
@@ -325,16 +255,16 @@ func (p *Painter) OpacityGroup(box Rect, opacity, margin float32, fn func(lp *Pa
 	}
 }
 
-func (p *Painter) paintOffscreenLayerAt(box Rect, fx LayerEffect, blur, extraMargin float32, fn func(lp *Painter, ox, oy float32)) *layerSlot {
+func (p *Painter) paintOffscreenLayerAt(box geom.Rect, fx LayerEffect, blur, extraMargin float32, fn func(lp *Painter, ox, oy float32)) *layerSlot {
 	if fn == nil || box.W <= 0 || box.H <= 0 {
 		return nil
 	}
-	var m Point
+	var m geom.Point
 	if fx != nil {
 		m = fx.EffectMargin()
 		m.X, m.Y = max(m.X, 0), max(m.Y, 0)
 	} else if extraMargin > 0 {
-		m = Point{extraMargin, extraMargin}
+		m = geom.Point{extraMargin, extraMargin}
 	}
 	if blur > 0 {
 		m.X += 3 * blur
@@ -380,7 +310,7 @@ func (p *Painter) paintOffscreenLayerAt(box Rect, fx LayerEffect, blur, extraMar
 	}
 	ox, oy := box.X-x0/s, box.Y-y0/s
 	if part {
-		lp.clip = Rect{W: float32(w) / s, H: float32(h) / s}
+		lp.clip = geom.Rect{W: float32(w) / s, H: float32(h) / s}
 		lp.Clip(lp.clip, 0, func() { fn(lp, ox, oy) })
 	} else {
 		fn(lp, ox, oy)
@@ -390,7 +320,7 @@ func (p *Painter) paintOffscreenLayerAt(box Rect, fx LayerEffect, blur, extraMar
 	p.top.Canvases = append(p.top.Canvases, slot.img)
 
 	if fx != nil {
-		fx.PaintEffect(p, box, slot.bmp, Point{box.X*s - x0, box.Y*s - y0})
+		fx.PaintEffect(p, box, slot.bmp, geom.Point{box.X*s - x0, box.Y*s - y0})
 		return slot
 	}
 	p.add(scene.Op{

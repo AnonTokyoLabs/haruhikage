@@ -68,6 +68,9 @@ type Spec struct {
 	NV12            bool
 	Sound           []int16
 	FFmpeg          string
+	FFmpegPreArgs   []string
+	FFmpegVideoArgs []string
+	NoFaststart     bool
 	Ctx             context.Context
 	ExplicitBitrate bool
 }

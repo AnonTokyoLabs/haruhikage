@@ -5,14 +5,11 @@ package encode
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -465,23 +462,6 @@ func loadNVEnc() error {
 	return nvencErr
 }
 
-// HasDirectNVENC reports whether direct zero-copy D3D11->NVENC encoding is
-// available on this Windows host (nvEncodeAPI64.dll loaded and ffmpeg muxer
-// reachable in PATH).
-func HasDirectNVENC(ffmpegBin string) bool {
-	if os.Getenv("HARUHIKAGE_DISABLE_NVENC") == "1" {
-		return false
-	}
-	if err := loadNVEnc(); err != nil {
-		return false
-	}
-	if ffmpegBin == "" {
-		ffmpegBin = "ffmpeg"
-	}
-	_, err := exec.LookPath(ffmpegBin)
-	return err == nil
-}
-
 type nvencSlot struct {
 	tex    uintptr // ID3D11Texture2D
 	rtv    uintptr // ID3D11RenderTargetView
@@ -726,50 +706,9 @@ func (s *nvencSink) open(ffmpegPath string) error {
 	}
 
 	// 5. Launch lightweight ffmpeg -c:v copy muxer receiving ONLY compressed Annex-B bitstream.
-	inFmt := "h264"
-	if s.spec.Codec == HEVC {
-		inFmt = "hevc"
-	}
-	args := []string{
-		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-		"-f", inFmt, "-framerate", fmt.Sprintf("%d/%d", s.spec.Num, s.spec.Den),
-		"-i", "pipe:0",
-	}
-	if s.spec.Sound != nil {
-		var err error
-		if s.sound, err = writeRaw(filepath.Dir(s.spec.Path), s.spec.Sound); err != nil {
-			return err
-		}
-		args = append(args,
-			"-f", "s16le", "-ar", strconv.Itoa(SampleRate), "-ac", "2", "-i", s.sound,
-			"-map", "0:v", "-map", "1:a",
-			"-c:a", "aac", "-b:a", strconv.Itoa(s.spec.AudioBitrate),
-		)
-	}
-	args = append(args, "-c:v", "copy")
-	if s.spec.Codec == HEVC {
-		args = append(args, "-tag:v", "hvc1")
-	}
-	if s.spec.Container == MP4 {
-		args = append(args, "-video_track_timescale", "15360", "-movflags", "+faststart")
-	}
-	args = append(args, s.spec.Path)
-
-	ctx := s.spec.Ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	s.cmd = exec.CommandContext(ctx, ffmpegPath, args...)
-	s.cmd.Stderr = &s.errs
 	var err error
-	if s.in, err = s.cmd.StdinPipe(); err != nil {
-		return err
-	}
-	if err = s.cmd.Start(); err != nil {
-		return fmt.Errorf("haruhikage: nvenc muxer start: %w", err)
-	}
-	s.w = bufio.NewWriterSize(s.in, 256<<10)
-	return nil
+	s.cmd, s.in, s.w, s.sound, err = startBitstreamMuxer(s.spec, ffmpegPath, &s.errs)
+	return err
 }
 
 func (s *nvencSink) submitNextSlot(fill func(slot *nvencSlot) error) error {

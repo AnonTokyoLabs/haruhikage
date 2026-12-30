@@ -1,6 +1,9 @@
 package haruhikage
 
-import "github.com/AnonTokyoLabs/haruhikage/internal/scene"
+import (
+	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
+)
 
 // Canvas is an offscreen 2D render target exposed as a Bitmap for compositing,
 // caching, or feeding into custom shaders and 3D materials.
@@ -45,7 +48,7 @@ func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) {
 		s:       s,
 		scale:   1,
 		opacity: 1,
-		clip:    Rect{W: float32(cv.img.W), H: float32(cv.img.H)},
+		clip:    geom.Rect{W: float32(cv.img.W), H: float32(cv.img.H)},
 	}
 	fn(cp)
 	cv.keep()

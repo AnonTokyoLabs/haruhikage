@@ -3,20 +3,18 @@
 package shader
 
 import (
-	_ "embed"
-
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/d3d11"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shader"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir"
-	"github.com/AnonTokyoLabs/haruhikage/internal/shaderir/hlsl"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/hlslgen"
+	"github.com/AnonTokyoLabs/haruhikage/internal/tsshader/ir"
 )
 
-//go:embed effect.hlsl
-var effectHLSL string
-
-func code(p *shaderir.Program, fx *scene.Effect) ([]int, int) {
-	fx.HLSL.Source = hlsl.Fragment(p, "shaderFragment", 2, 6, shader.InstanceUniform) + "\n" + effectHLSL
+func code(mod *ir.Module, fx *scene.Effect) {
+	em := hlslgen.Emit2D(mod)
+	fx.HLSL.Source = em.HLSL
 	d3d11.PrecompileEffect(fx.HLSL.Source)
-	return hlsl.UniformLanes(p)
+	fx.Shader = &scene.ShaderLayout{
+		Lanes: em.Lanes,
+		Size:  em.Size,
+	}
 }

@@ -166,14 +166,23 @@ func (p *Player) at(i int) time.Duration {
 // RenderFrame renders frame index immediately (O(1), no preroll) and returns
 // a fresh premultiplied *image.RGBA owned by the caller.
 func (p *Player) RenderFrame(frame int) (*image.RGBA, error) {
+	return p.RenderFrameRGBA(frame, nil)
+}
+
+// RenderFrameRGBA renders frame index immediately into dst (reusing dst when
+// its bounds match the composition size, otherwise allocating a new *image.RGBA).
+func (p *Player) RenderFrameRGBA(frame int, dst *image.RGBA) (*image.RGBA, error) {
 	if frame < 0 || frame >= p.comp.Frames {
 		return nil, errors.New("haruhikage: frame index out of range")
 	}
-	img := image.NewRGBA(image.Rect(0, 0, p.comp.Width, p.comp.Height))
-	if err := p.renderInto(frame, nil, img.Pix); err != nil {
+	want := image.Rect(0, 0, p.comp.Width, p.comp.Height)
+	if dst == nil || dst.Rect != want || len(dst.Pix) < p.comp.Width*p.comp.Height*4 {
+		dst = image.NewRGBA(want)
+	}
+	if err := p.renderInto(frame, nil, dst.Pix); err != nil {
 		return nil, err
 	}
-	return img, nil
+	return dst, nil
 }
 
 // RenderFrameBGRA renders frame index directly as premultiplied BGRA into dst

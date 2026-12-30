@@ -9,6 +9,8 @@ import (
 	"image"
 	"image/draw"
 	"sync/atomic"
+
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Color is a straight (not premultiplied) sRGB color.
@@ -40,25 +42,7 @@ const (
 )
 
 // Rect is a rectangle in device pixels.
-type Rect struct{ X, Y, W, H float32 }
-
-// Empty reports whether the rectangle has no area.
-func (r Rect) Empty() bool { return r.W <= 0 || r.H <= 0 }
-
-// Intersect returns the intersection of r and o.
-func (r Rect) Intersect(o Rect) Rect {
-	x0, y0 := max(r.X, o.X), max(r.Y, o.Y)
-	x1, y1 := min(r.X+r.W, o.X+o.W), min(r.Y+r.H, o.Y+o.H)
-	if x1 <= x0 || y1 <= y0 {
-		return Rect{X: x0, Y: y0}
-	}
-	return Rect{x0, y0, x1 - x0, y1 - y0}
-}
-
-// Contains reports whether the point is inside r.
-func (r Rect) Contains(x, y float32) bool {
-	return x >= r.X && y >= r.Y && x < r.X+r.W && y < r.Y+r.H
-}
+type Rect = geom.Rect
 
 // Kind is the kind of an Op.
 type Kind uint8
@@ -476,7 +460,7 @@ func (s *Scene) EachCanvas(fn func(*Image)) {
 			c.Scene.eachShown(visit)
 		}
 		if c.Scene3D != nil {
-			c.Scene3D.eachTextureCanvas(visit)
+			eachTextureCanvas3D(c.Scene3D, visit)
 		}
 		fn(c)
 	}
@@ -611,7 +595,7 @@ func NewCanvas3D(w, h int) *Image {
 		W:       w,
 		H:       h,
 		Scene:   &Scene{Width: w, Height: h, Scale: 1},
-		Scene3D: &Scene3D{Width: w, Height: h, MSAA: 4, Exposure: 1},
+		Scene3D: &Scene3D{MSAA: 4, Exposure: 1},
 	}
 }
 
@@ -669,9 +653,6 @@ func (m *Image) Resize(w, h int) {
 	m.W, m.H = w, h
 	if m.Scene != nil {
 		m.Scene.Width, m.Scene.Height = w, h
-	}
-	if m.Scene3D != nil {
-		m.Scene3D.Width, m.Scene3D.Height = w, h
 	}
 	n := 4 * w * h
 	switch {

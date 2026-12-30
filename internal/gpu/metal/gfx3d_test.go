@@ -7,6 +7,7 @@ import (
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/gputest"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 type metalSession3D struct{ r *Renderer }
@@ -70,8 +71,8 @@ func Test3DMultiCanvasSameFrame(t *testing.T) {
 	}
 	defer r.Release()
 
-	quad := scene.NewMesh3D(
-		[]scene.Vertex3D{
+	quad := scene3d.NewMesh(
+		[]scene3d.Vertex{
 			{Pos: [3]float32{-0.3, -0.3, 0}, Normal: [3]float32{0, 0, 1}},
 			{Pos: [3]float32{0.3, -0.3, 0}, Normal: [3]float32{0, 0, 1}},
 			{Pos: [3]float32{0.3, 0.3, 0}, Normal: [3]float32{0, 0, 1}},
@@ -86,16 +87,14 @@ func Test3DMultiCanvasSameFrame(t *testing.T) {
 		w[12] = tx
 		img := scene.NewCanvas3D(128, 128)
 		img.Scene3D = &scene.Scene3D{
-			Width:      128,
-			Height:     128,
 			MSAA:       1,
 			ClearColor: [4]float32{0, 0, 0, 0},
-			Camera:     scene.Camera3D{View: ident, Proj: ident},
+			Camera:     scene3d.Camera{View: ident, Proj: ident},
 			Draws: []scene.DrawCmd3D{{
 				Mesh:       quad,
 				IndexCount: 6,
-				Material:   scene.Material3D{Kind: scene.MaterialBasic, Color: col, Side: scene.SideDouble, DepthTest: true, DepthWrite: true},
-				Instances:  []scene.Instance3D{{World: w, Color: [4]float32{1, 1, 1, 1}}},
+				Material:   scene.Material3D{Kind: scene3d.MaterialBasic, Color: col, Side: scene3d.SideDouble, DepthTest: true, DepthWrite: true},
+				Instances:  []scene3d.Instance{{World: w, Color: [4]float32{1, 1, 1, 1}}},
 			}},
 		}
 		img.Changed()

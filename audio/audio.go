@@ -207,7 +207,51 @@ func NewSound(sampleRate, channels int, samples []float32) *Sound {
 
 // Duration returns how long the sound plays.
 func (s *Sound) Duration() time.Duration {
+	if s == nil || s.channels <= 0 || s.rate <= 0 {
+		return 0
+	}
 	return frames(int64(len(s.samples)/s.channels), s.rate)
+}
+
+// Samples returns the underlying interleaved float32 PCM samples in [-1, 1].
+// Callers must treat the returned slice as read-only.
+func (s *Sound) Samples() []float32 {
+	if s == nil {
+		return nil
+	}
+	return s.samples
+}
+
+// SampleRate returns the sample rate in Hz.
+func (s *Sound) SampleRate() int {
+	if s == nil {
+		return 0
+	}
+	return s.rate
+}
+
+// Channels returns the channel count (1 for mono, 2 for stereo).
+func (s *Sound) Channels() int {
+	if s == nil {
+		return 0
+	}
+	return s.channels
+}
+
+// FrameCount returns the number of multi-channel audio frames.
+func (s *Sound) FrameCount() int {
+	if s == nil || s.channels <= 0 {
+		return 0
+	}
+	return len(s.samples) / s.channels
+}
+
+// DurationSeconds returns the duration of the sound in seconds.
+func (s *Sound) DurationSeconds() float64 {
+	if s == nil || s.rate <= 0 || s.channels <= 0 {
+		return 0
+	}
+	return float64(len(s.samples)/s.channels) / float64(s.rate)
 }
 
 // NewPlayer returns a paused player of the sound.

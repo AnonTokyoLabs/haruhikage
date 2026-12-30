@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // GradientStop is a color along a gradient at position At in [0, 1].
@@ -12,7 +13,7 @@ type GradientStop struct {
 	At    float32
 }
 
-// Gradient is a paint fill: LinearGradient, RadialGradient, ConicGradient, or Stripes.
+// Gradient is a paint fill: LinearGradient, RadialGradient, or ConicGradient.
 type Gradient interface {
 	paintOp(p *Painter, op *scene.Op) (c, c2 Color)
 }
@@ -29,7 +30,7 @@ type LinearGradient struct {
 // RadialGradient blends colors outward from Center (fractional, default 0.5, 0.5).
 type RadialGradient struct {
 	Stops  []GradientStop
-	Center Point
+	Center geom.Point
 	Radius float32
 	Oklab  bool
 }
@@ -37,16 +38,9 @@ type RadialGradient struct {
 // ConicGradient blends colors around Center clockwise from Angle degrees.
 type ConicGradient struct {
 	Stops  []GradientStop
-	Center Point
+	Center geom.Point
 	Angle  float32
 	Oklab  bool
-}
-
-// Stripes draws repeating stripes over a background color.
-type Stripes struct {
-	Color             Color
-	Background        Color
-	Width, Gap, Angle float32
 }
 
 func (g LinearGradient) paintOp(p *Painter, op *scene.Op) (Color, Color) {
@@ -67,39 +61,14 @@ func (g ConicGradient) paintOp(p *Painter, op *scene.Op) (Color, Color) {
 	return Color{}, Color{}
 }
 
-func (g Stripes) paintOp(p *Painter, op *scene.Op) (Color, Color) {
-	a := float64(g.Angle) * math.Pi / 180
-	w := max(g.Width*p.scale, 0.5)
-	op.Paint = scene.PaintStripes
-	op.Color = sceneColor(g.Color)
-	op.Color2 = sceneColor(g.Background)
-	op.Gradient = [4]float32{float32(math.Cos(a)), float32(math.Sin(a)), w, w + max(g.Gap*p.scale, 0)}
-	return g.Color, g.Background
-}
-
-// FillGradient paints r with a linear gradient, corners rounded by radius.
-func (p *Painter) FillGradient(r Rect, g LinearGradient, radius float32) {
-	p.fillGradient(r, g, p.radii(radius))
-}
-
-// FillRadialGradient paints r with a radial gradient, corners rounded by radius.
-func (p *Painter) FillRadialGradient(r Rect, g RadialGradient, radius float32) {
-	p.fillGradient(r, g, p.radii(radius))
-}
-
-// FillConicGradient paints r with a conic gradient, corners rounded by radius.
-func (p *Painter) FillConicGradient(r Rect, g ConicGradient, radius float32) {
-	p.fillGradient(r, g, p.radii(radius))
-}
-
-// FillStripes paints r with repeating stripes, corners rounded by radius.
-func (p *Painter) FillStripes(r Rect, g Stripes, radius float32) {
+// FillGradient paints r with gradient g, corners rounded by radius.
+func (p *Painter) FillGradient(r geom.Rect, g Gradient, radius float32) {
 	p.fillGradient(r, g, p.radii(radius))
 }
 
 // FillGradientRadii paints r with gradient g, individual corner radii, optional
-// background (for Stripes), and optional per-side borders in a single op.
-func (p *Painter) FillGradientRadii(r Rect, radii [4]float32, bg Color, g Gradient, borders [4]float32, bc Color, dashed bool) {
+// background, and optional per-side borders in a single op.
+func (p *Painter) FillGradientRadii(r geom.Rect, radii [4]float32, bg Color, g Gradient, borders [4]float32, bc Color, dashed bool) {
 	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.pixelRadii(radii), Continuous: continuousCorners, Color: sceneColor(bg)}
 	var wc Color
 	var bw [4]float32
@@ -113,47 +82,24 @@ func (p *Painter) FillGradientRadii(r Rect, radii [4]float32, bg Color, g Gradie
 		wc = bc
 	}
 	c, c2 := g.paintOp(p, &op)
-	if _, ok := g.(Stripes); ok {
-		c2 = bg
-	}
 	op.Wide = p.wide(c, c2, wc)
 	p.add(op)
 }
 
-func (p *Painter) fillGradient(r Rect, g Gradient, radii [4]float32) {
+func (p *Painter) fillGradient(r geom.Rect, g Gradient, radii [4]float32) {
 	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners}
 	c, c2 := g.paintOp(p, &op)
 	op.Wide = p.wide(c, c2, Color{})
 	p.add(op)
 }
 
-// FillPathGradient fills a path with a linear gradient across its bounds.
-func (p *Painter) FillPathGradient(path *Path, g LinearGradient) {
+// FillPathGradient fills path with gradient g across its bounds.
+func (p *Painter) FillPathGradient(path *Path, g Gradient) {
 	p.fillPathWith(path, 0, g)
 }
 
-// StrokePathGradient strokes a path with a linear gradient across its bounds.
-func (p *Painter) StrokePathGradient(path *Path, width float32, g LinearGradient) {
-	p.fillPathWith(path, width, g)
-}
-
-// FillPathConicGradient fills a path with a conic gradient.
-func (p *Painter) FillPathConicGradient(path *Path, g ConicGradient) {
-	p.fillPathWith(path, 0, g)
-}
-
-// StrokePathConicGradient strokes a path with a conic gradient.
-func (p *Painter) StrokePathConicGradient(path *Path, width float32, g ConicGradient) {
-	p.fillPathWith(path, width, g)
-}
-
-// FillPathRadialGradient fills a path with a radial gradient.
-func (p *Painter) FillPathRadialGradient(path *Path, g RadialGradient) {
-	p.fillPathWith(path, 0, g)
-}
-
-// StrokePathRadialGradient strokes a path with a radial gradient.
-func (p *Painter) StrokePathRadialGradient(path *Path, width float32, g RadialGradient) {
+// StrokePathGradient strokes path with gradient g across its bounds.
+func (p *Painter) StrokePathGradient(path *Path, width float32, g Gradient) {
 	p.fillPathWith(path, width, g)
 }
 
@@ -205,8 +151,8 @@ func (p *Painter) linear(op *scene.Op, g LinearGradient) {
 
 func (p *Painter) conic(op *scene.Op, g ConicGradient) {
 	c := g.Center
-	if c == (Point{}) {
-		c = Point{0.5, 0.5}
+	if c == (geom.Point{}) {
+		c = geom.Point{0.5, 0.5}
 	}
 	op.Paint = scene.PaintConic
 	if g.Oklab {
@@ -218,8 +164,8 @@ func (p *Painter) conic(op *scene.Op, g ConicGradient) {
 
 func (p *Painter) radial(op *scene.Op, g RadialGradient) {
 	c := g.Center
-	if c == (Point{}) {
-		c = Point{0.5, 0.5}
+	if c == (geom.Point{}) {
+		c = geom.Point{0.5, 0.5}
 	}
 	r := op.Rect
 	cx, cy := r.X+r.W*c.X, r.Y+r.H*c.Y

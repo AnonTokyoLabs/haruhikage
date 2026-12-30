@@ -22,8 +22,8 @@ var (
 	blurGLSLSource string
 )
 
-// Effect is the Liquid Glass backdrop shader effect.
-var Effect = &scene.Effect{
+// effect is the Liquid Glass backdrop shader effect.
+var effect = &scene.Effect{
 	Name:     "glass",
 	Backdrop: true,
 	Metal:    scene.EffectCode{Source: metalSource, Compiled: metalLibrary, Sum: metalSum},

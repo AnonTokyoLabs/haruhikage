@@ -6,6 +6,7 @@ import (
 	"math"
 
 	hk "github.com/AnonTokyoLabs/haruhikage"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Style selects the Liquid Glass material mode.
@@ -24,12 +25,12 @@ type Glass struct {
 }
 
 // Paint paints a Liquid Glass pane over r with uniform corner radius.
-func Paint(p *hk.Painter, r hk.Rect, radius float32, g Glass) {
+func Paint(p *hk.Painter, r geom.Rect, radius float32, g Glass) {
 	PaintRadii(p, r, [4]float32{radius, radius, radius, radius}, g)
 }
 
 // PaintRadii paints a Liquid Glass pane over box with individual corner radii (TL, TR, BR, BL).
-func PaintRadii(p *hk.Painter, box hk.Rect, radii [4]float32, g Glass) {
+func PaintRadii(p *hk.Painter, box geom.Rect, radii [4]float32, g Glass) {
 	if box.W <= 0 || box.H <= 0 {
 		return
 	}
@@ -39,7 +40,7 @@ func PaintRadii(p *hk.Painter, box hk.Rect, radii [4]float32, g Glass) {
 		mat.tint[3] = min(mat.tint[3]*0.88, 1)
 		mat.wideTint[3] = min(mat.wideTint[3]*0.88, 1)
 	}
-	p.Effect(Effect, box, radii, mat.blur, mat.params())
+	p.Effect(effect, box, radii, mat.blur, mat.params())
 }
 
 func paneMaterial(m, s, k float32, clear, dark bool) material {

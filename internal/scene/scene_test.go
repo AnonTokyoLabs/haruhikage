@@ -1,6 +1,10 @@
 package scene
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
+)
 
 // TestPremul checks the color premultiplied by its alpha and its opacity.
 func TestPremul(t *testing.T) {
@@ -34,7 +38,7 @@ func TestRectContains(t *testing.T) {
 		{9.9, 10, false},
 		{10, 9.9, false},
 	} {
-		if got := r.Contains(tc.x, tc.y); got != tc.want {
+		if got := r.Contains(geom.Point{X: tc.x, Y: tc.y}); got != tc.want {
 			t.Errorf("Contains(%v, %v) = %v", tc.x, tc.y, got)
 		}
 	}

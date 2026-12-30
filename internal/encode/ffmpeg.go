@@ -53,7 +53,11 @@ func NewFFmpegSink(ctx context.Context, spec Spec) (_ Sink, err error) {
 		}
 	}()
 	inFmt := "bgra"
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo"}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-y"}
+	if len(spec.FFmpegPreArgs) > 0 {
+		args = append(args, spec.FFmpegPreArgs...)
+	}
+	args = append(args, "-f", "rawvideo")
 	if spec.NV12 {
 		inFmt = "nv12"
 		args = append(args, "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
@@ -82,6 +86,7 @@ func NewFFmpegSink(ctx context.Context, spec Spec) (_ Sink, err error) {
 	if s.in, err = s.cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
+	enlargePipe(s.in)
 	if err := s.cmd.Start(); err != nil {
 		return nil, fmt.Errorf("haruhikage: ffmpeg: %w", err)
 	}
@@ -161,8 +166,23 @@ func writeRaw(dir string, track []int16) (string, error) {
 // was asked for, else a constant quality, as x264's CRF 18.
 func (s *ffmpegSink) videoArgs() []string {
 	sp := s.spec
+	if len(sp.FFmpegVideoArgs) > 0 {
+		a := make([]string, len(sp.FFmpegVideoArgs))
+		copy(a, sp.FFmpegVideoArgs)
+		if sp.NV12 {
+			for j := 0; j+1 < len(a); j++ {
+				if a[j] == "-vf" && strings.Contains(a[j+1], "scale_vaapi=format=nv12") {
+					a[j+1] = "format=nv12,hwupload"
+				}
+			}
+		}
+		if sp.Container == MP4 && !sp.NoFaststart {
+			a = append(a, "-movflags", "+faststart")
+		}
+		return a
+	}
 	rate := func(crf string) []string {
-		if sp.Bitrate > 0 {
+		if sp.ExplicitBitrate && sp.Bitrate > 0 {
 			return []string{"-b:v", strconv.Itoa(sp.Bitrate)}
 		}
 		return []string{"-crf", crf}
@@ -187,16 +207,70 @@ func (s *ffmpegSink) videoArgs() []string {
 			pf = "yuva420p"
 		}
 		a = []string{"-c:v", "libvpx-vp9", "-pix_fmt", pf, "-row-mt", "1"}
-		if sp.Bitrate > 0 {
+		if sp.ExplicitBitrate && sp.Bitrate > 0 {
 			a = append(a, "-b:v", strconv.Itoa(sp.Bitrate))
 		} else {
 			a = append(a, "-crf", "31", "-b:v", "0")
 		}
 	}
-	if sp.Container == MP4 {
+	if sp.Container == MP4 && !sp.NoFaststart {
 		a = append(a, "-movflags", "+faststart")
 	}
 	return a
+}
+
+// startBitstreamMuxer launches a lightweight `ffmpeg -c:v copy` muxer receiving
+// a raw Annex-B H.264/HEVC bitstream over stdin (shared by NVENC and VA-API sinks).
+func startBitstreamMuxer(spec Spec, ffmpegPath string, errs *bytes.Buffer, extraVideoArgs ...string) (cmd *exec.Cmd, in io.WriteCloser, w *bufio.Writer, sound string, err error) {
+	inFmt := "h264"
+	if spec.Codec == HEVC {
+		inFmt = "hevc"
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		"-f", inFmt, "-framerate", fmt.Sprintf("%d/%d", spec.Num, spec.Den),
+		"-i", "pipe:0",
+	}
+	if spec.Sound != nil {
+		if sound, err = writeRaw(filepath.Dir(spec.Path), spec.Sound); err != nil {
+			return nil, nil, nil, "", err
+		}
+		args = append(args,
+			"-f", "s16le", "-ar", strconv.Itoa(SampleRate), "-ac", "2", "-i", sound,
+			"-map", "0:v", "-map", "1:a",
+			"-c:a", "aac", "-b:a", strconv.Itoa(spec.AudioBitrate),
+		)
+	}
+	args = append(args, "-c:v", "copy")
+	args = append(args, extraVideoArgs...)
+	if spec.Codec == HEVC {
+		args = append(args, "-tag:v", "hvc1")
+	}
+	if spec.Container == MP4 {
+		args = append(args, "-video_track_timescale", "15360", "-movflags", "+faststart")
+	}
+	args = append(args, spec.Path)
+
+	ctx := spec.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd = exec.CommandContext(ctx, ffmpegPath, args...)
+	cmd.Stderr = errs
+	if in, err = cmd.StdinPipe(); err != nil {
+		if sound != "" {
+			os.Remove(sound)
+		}
+		return nil, nil, nil, "", err
+	}
+	if err = cmd.Start(); err != nil {
+		in.Close()
+		if sound != "" {
+			os.Remove(sound)
+		}
+		return nil, nil, nil, "", fmt.Errorf("haruhikage: bitstream muxer start: %w", err)
+	}
+	return cmd, in, bufio.NewWriterSize(in, 256<<10), sound, nil
 }
 
 func (s *ffmpegSink) DirectCopyOK() bool { return !s.spec.Alpha && !s.spec.NV12 }

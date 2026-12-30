@@ -80,29 +80,13 @@ func finiteCheck(what string, v ...float64) {
 	}
 }
 
-// EvalCubicBezier solves B_x(t) = u on the unit cubic Bézier with control
-// points (0,0), (x1,y1), (x2,y2), (1,1) via guarded Newton-Raphson with
-// bisection fallback and returns B_y(t).
-func EvalCubicBezier(x1, y1, x2, y2, u float64) float64 {
-	if u <= 0 {
-		return 0
-	}
-	if u >= 1 {
-		return 1
-	}
-	if math.Abs(x1-y1) < 1e-4 && math.Abs(x2-y2) < 1e-4 {
-		return u
-	}
-	ax := 1.0 + 3.0*(x1-x2)
-	bx := 3.0 * (x2 - 2.0*x1)
-	cx := 3.0 * x1
-
+func solveCubicBezierX(ax, bx, cx, u float64) float64 {
 	t := u
 	lo, hi := 0.0, 1.0
-	for range 8 {
+	for range 12 {
 		x := ((ax*t+bx)*t+cx)*t - u
 		if math.Abs(x) < 1e-7 {
-			break
+			return t
 		}
 		if x < 0 {
 			lo = t
@@ -119,6 +103,26 @@ func EvalCubicBezier(x1, y1, x2, y2, u float64) float64 {
 		}
 		t = 0.5 * (lo + hi)
 	}
+	return t
+}
+
+// EvalCubicBezier solves B_x(t) = u on the unit cubic Bézier with control
+// points (0,0), (x1,y1), (x2,y2), (1,1) via guarded Newton-Raphson with
+// bisection fallback and returns B_y(t).
+func EvalCubicBezier(x1, y1, x2, y2, u float64) float64 {
+	if u <= 0 {
+		return 0
+	}
+	if u >= 1 {
+		return 1
+	}
+	if math.Abs(x1-y1) < 1e-4 && math.Abs(x2-y2) < 1e-4 {
+		return u
+	}
+	ax := 1.0 + 3.0*(x1-x2)
+	bx := 3.0 * (x2 - 2.0*x1)
+	cx := 3.0 * x1
+	t := solveCubicBezierX(ax, bx, cx, u)
 	ay := 1.0 + 3.0*(y1-y2)
 	by := 3.0 * (y2 - 2.0*y1)
 	cy := 3.0 * y1
@@ -137,38 +141,11 @@ func CubicBezier(x1, y1, x2, y2 float32) Easing {
 	cy := 3 * float64(y1)
 	by := 3*float64(y2-y1) - cy
 	ay := 1 - cy - by
-	curveX := func(t float64) float64 { return ((ax*t+bx)*t + cx) * t }
 	return func(x float32) float32 {
 		if x <= 0 || x >= 1 {
 			return x
 		}
-		X := float64(x)
-		t := X
-		for range 8 {
-			dx := (3*ax*t+2*bx)*t + cx
-			if math.Abs(dx) < 1e-6 {
-				break
-			}
-			e := curveX(t) - X
-			if math.Abs(e) < 1e-7 {
-				return float32(((ay*t+by)*t + cy) * t)
-			}
-			t -= e / dx
-		}
-		lo, hi := 0.0, 1.0
-		t = X
-		for range 40 {
-			v := curveX(t)
-			if math.Abs(v-X) < 1e-7 {
-				break
-			}
-			if v < X {
-				lo = t
-			} else {
-				hi = t
-			}
-			t = (lo + hi) / 2
-		}
+		t := solveCubicBezierX(ax, bx, cx, float64(x))
 		return float32(((ay*t+by)*t + cy) * t)
 	}
 }

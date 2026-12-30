@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
-	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/scene3d"
 )
 
 //go:embed gfx3d_glsl.glsl
@@ -63,12 +63,12 @@ func GLSLSource(id ShaderID) string {
 // source before built-in-only entry points (without #version).
 func GLSLCommonPrefix() string { initGLSL(); return glslCommonBody }
 
-func BuildCustomGLSLVSSource(sh *scene.Shader3D, shadowPass bool) string {
+func BuildCustomGLSLVSSource(sh *scene3d.Shader, shadowPass bool) string {
 	initGLSL()
 	return glslPreamble + assembleCustomShader("#define AM_STAGE_VS 1\n", shadowPass, glslCommonBody, glslCustomShellHdr, sh.GLSLUniforms, "", sh.GLSLHelpers, sh.GLSLDisplace, glslCustomVSEntries)
 }
 
-func BuildCustomGLSLPSSource(sh *scene.Shader3D, shadowPass, isVSM bool) string {
+func BuildCustomGLSLPSSource(sh *scene3d.Shader, shadowPass, isVSM bool) string {
 	initGLSL()
 	stage := "#define AM_STAGE_PS 1\n"
 	if shadowPass && isVSM {

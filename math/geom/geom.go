@@ -11,9 +11,6 @@ type Point struct{ X, Y float32 }
 // Rect is an axis-aligned rectangle defined by its top-left corner and size.
 type Rect struct{ X, Y, W, H float32 }
 
-// Size is a 2D width and height.
-type Size struct{ Width, Height float32 }
-
 // Contains reports whether p lies inside r.
 func (r Rect) Contains(p Point) bool {
 	return p.X >= r.X && p.Y >= r.Y && p.X < r.X+r.W && p.Y < r.Y+r.H
@@ -86,6 +83,9 @@ func (m Matrix) Then(n Matrix) Matrix {
 
 // Around returns m applied around the pivot (x, y).
 func (m Matrix) Around(x, y float32) Matrix {
+	if x == 0 && y == 0 {
+		return m
+	}
 	return Translation(-x, -y).Then(m).Then(Translation(x, y))
 }
 

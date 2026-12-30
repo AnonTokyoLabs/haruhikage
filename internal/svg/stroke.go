@@ -1,6 +1,10 @@
 package svg
 
-import "math"
+import (
+	"math"
+
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
+)
 
 // Line caps and joins.
 const (
@@ -225,60 +229,30 @@ func (s *stroker) wedge(c, from point, sweep float64) {
 // length), starting offset into it, as open polylines in out. limit
 // bounds the number of dashes.
 func dash(in *polys, dashes []float64, offset float64, out *polys, limit int) {
-	var total float64
-	for _, d := range dashes {
-		total += d
+	pat, period := geom.NormalizeDash(dashes)
+	if period <= 0 {
+		return
 	}
-	offset = math.Mod(offset, total)
-	if offset < 0 {
-		offset += total
-	}
+	d := geom.Dasher[float64]{MaxCuts: limit}
+	var pts [][2]float64
 	for i := range in.len() {
-		pts := in.poly(i)
-		// Every subpath starts the pattern anew, offset into it: in dash
-		// or gap k, with left of it to go.
-		k, o := 0, offset
-		for o > dashes[k] {
-			o -= dashes[k]
-			k = (k + 1) % len(dashes)
+		if limit > 0 && d.Cuts >= limit {
+			return
 		}
-		left := dashes[k] - o
-		on := k%2 == 0
-		if on {
-			out.start(pts[0])
+		src := in.poly(i)
+		pts = pts[:0]
+		for _, p := range src {
+			pts = append(pts, [2]float64{p.x, p.y})
 		}
-		n := len(pts)
-		segs := n - 1
-		if in.closed[i] {
-			segs = n
-		}
-		for sg := range segs {
-			a, b := pts[sg], pts[(sg+1)%n]
-			l := math.Hypot(b.x-a.x, b.y-a.y)
-			pos := 0.0
-			for l-pos > left {
-				pos += left
-				t := pos / l
-				p := point{a.x + (b.x-a.x)*t, a.y + (b.y-a.y)*t}
-				if on {
-					out.add(p)
-					out.end(false)
-					limit--
-					if limit <= 0 {
-						return
-					}
-				} else {
-					out.start(p)
-				}
-				on = !on
-				k = (k + 1) % len(dashes)
-				left = dashes[k]
+		d.Dash(pts, in.closed[i], pat, period, offset, func(seg [][2]float64, _ [2]float64, _ bool) {
+			if len(seg) == 0 {
+				return
 			}
-			left -= l - pos
-			if on {
-				out.add(b)
+			out.start(point{seg[0][0], seg[0][1]})
+			for _, p := range seg[1:] {
+				out.add(point{p[0], p[1]})
 			}
-		}
-		out.end(false)
+			out.end(false)
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 
 	hk "github.com/AnonTokyoLabs/haruhikage"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Blur configures a backdrop blur (optionally varying along a linear gradient mask).
@@ -14,12 +15,12 @@ type Blur struct {
 }
 
 // PaintBlur paints a backdrop blur over r with uniform corner radius.
-func PaintBlur(p *hk.Painter, r hk.Rect, radius float32, b Blur) {
+func PaintBlur(p *hk.Painter, r geom.Rect, radius float32, b Blur) {
 	PaintBlurRadii(p, r, [4]float32{radius, radius, radius, radius}, b)
 }
 
 // PaintBlurRadii paints a backdrop blur over box with individual corner radii.
-func PaintBlurRadii(p *hk.Painter, box hk.Rect, radii [4]float32, b Blur) {
+func PaintBlurRadii(p *hk.Painter, box geom.Rect, radii [4]float32, b Blur) {
 	s := p.Scale()
 	if box.W <= 0 || box.H <= 0 || b.Radius <= 0 {
 		return
@@ -27,7 +28,7 @@ func PaintBlurRadii(p *hk.Painter, box hk.Rect, radii [4]float32, b Blur) {
 	px := scene.Rect{X: round(box.X * s), Y: round(box.Y * s)}
 	px.W, px.H = round((box.X+box.W)*s)-px.X, round((box.Y+box.H)*s)-px.Y
 	blurOps(px, radii == [4]float32{}, b.Radius*s, b.Mask, func(r scene.Rect, fx scene.EffectOp) {
-		p.Effect(fx.Effect, hk.Rect{X: r.X / s, Y: r.Y / s, W: r.W / s, H: r.H / s}, radii, fx.Blur, fx.Params)
+		p.Effect(fx.Effect, geom.Rect{X: r.X / s, Y: r.Y / s, W: r.W / s, H: r.H / s}, radii, fx.Blur, fx.Params)
 	})
 }
 

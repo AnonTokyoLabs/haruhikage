@@ -8,7 +8,3 @@ import mcolor "github.com/AnonTokyoLabs/haruhikage/math/color"
 func Oklab(c Color) [3]float32 {
 	return mcolor.SRGBToOklab32(float32(c.R)/255, float32(c.G)/255, float32(c.B)/255)
 }
-
-func toLinear(c float32) float32 {
-	return mcolor.SRGBToLinear32(c)
-}

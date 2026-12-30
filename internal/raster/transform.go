@@ -1,16 +1,18 @@
 package raster
 
 import (
-	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 	"math"
 	"runtime"
+
+	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
+	"github.com/AnonTokyoLabs/haruhikage/math/geom"
 )
 
 // Contains tests the interior of a rounded clip, using the same continuous
 // corner geometry as rendering. Hit testing uses the shape's edge, without
 // the pixel coverage used to smooth that edge on screen.
 func Contains(r scene.Rect, radii [4]float32, continuous bool, x, y float32) bool {
-	if !r.Contains(x, y) {
+	if !r.Contains(geom.Point{X: x, Y: y}) {
 		return false
 	}
 	s := newShape(r, scene.Corners(r, radii, continuous))

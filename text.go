@@ -178,8 +178,7 @@ func FontMetrics(st TextStyle) (ascent, descent, lineHeight, baseline float32) {
 	return a, d, h, a
 }
 
-// ShapeTextShared lays out s using the shared text system (safe to call outside a Painter).
-func ShapeTextShared(s string, st TextStyle, width float32) *TextLayout {
+func shapeText(sys *text.System, s string, st TextStyle, width float32) *TextLayout {
 	params := text.Params{
 		Text:     s,
 		Style:    st.toText(),
@@ -197,7 +196,12 @@ func ShapeTextShared(s string, st TextStyle, width float32) *TextLayout {
 	case AlignEnd:
 		params.Align = text.End
 	}
-	return &TextLayout{l: text.Shared().Layout(params)}
+	return &TextLayout{l: sys.Layout(params)}
+}
+
+// ShapeTextShared lays out s using the shared text system (safe to call outside a Painter).
+func ShapeTextShared(s string, st TextStyle, width float32) *TextLayout {
+	return shapeText(text.Shared(), s, st, width)
 }
 
 // MeasureText lays out s using the shared text system (outside a Painter) and
@@ -294,24 +298,7 @@ func sameTextRun(a, b text.Span) bool {
 
 // ShapeText lays out plain text s using st, wrapping at width DIPs (0 = no wrap).
 func (p *Painter) ShapeText(s string, st TextStyle, width float32) *TextLayout {
-	params := text.Params{
-		Text:     s,
-		Style:    st.toText(),
-		Width:    width,
-		NoWrap:   st.NoWrap,
-		MaxLines: st.MaxLines,
-		Ellipsis: st.Ellipsis,
-	}
-	if st.SingleLine {
-		params.MaxLines = 1
-	}
-	switch st.Align {
-	case AlignCenter:
-		params.Align = text.Center
-	case AlignEnd:
-		params.Align = text.End
-	}
-	return &TextLayout{l: p.rt.text.Layout(params)}
+	return shapeText(p.rt.text, s, st, width)
 }
 
 // ShapeRichText lays out rich styled spans using base style and paragraph shape.
@@ -505,6 +492,7 @@ type glyphSpace struct {
 	scale, q float32
 	dx, dy   float32
 	screen   bool
+	unhinted bool
 }
 
 func (p *Painter) glyphSpace(l *text.Layout, x, y float32) glyphSpace {
@@ -527,6 +515,14 @@ func (p *Painter) glyphSpace(l *text.Layout, x, y float32) glyphSpace {
 	if math.Abs(math.Log2(float64(q))) < 0.05/8 {
 		return gs
 	}
+	// Quantize scaled rasterization to 1/8-octave ceiling steps (powers of 2^(1/8) ≈ 1.09)
+	// so continuously animated text scales reuse cached atlas glyphs instead of
+	// re-rasterizing every frame, while never undersampling the glyph bitmap.
+	// Keep unhinted=true whenever k was non-unit so snapping q to 1.0 does not
+	// switch scaled text from unhinted outlines to pixel-grid hinting.
+	gs.unhinted = true
+	step := math.Ceil(math.Log2(float64(q))*8) / 8
+	q = min(float32(math.Exp2(step)), most)
 	gs.scale, gs.q = p.scale*q, q
 	if m.A == q && m.D == q && m.B == 0 && m.C == 0 && !m.Perspective() {
 		gs.screen = true
@@ -535,7 +531,7 @@ func (p *Painter) glyphSpace(l *text.Layout, x, y float32) glyphSpace {
 	return gs
 }
 
-func (gs glyphSpace) hint() bool { return gs.q == 1 }
+func (gs glyphSpace) hint() bool { return !gs.unhinted && gs.q == 1 }
 
 func (gs glyphSpace) op(p *Painter, start, end int32) {
 	op := scene.Op{Kind: scene.OpGlyphs, Start: start, End: end, Transform: p.xf}

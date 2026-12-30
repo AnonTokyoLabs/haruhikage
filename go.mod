@@ -3,6 +3,7 @@ module github.com/AnonTokyoLabs/haruhikage
 go 1.27.3
 
 require (
+	github.com/MoeForge/moejs v0.1.1
 	github.com/ebitengine/purego v0.11.1
 	github.com/go-text/typesetting v0.3.5
 	github.com/jfreymuth/oggvorbis v1.0.6
