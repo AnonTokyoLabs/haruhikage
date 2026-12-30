@@ -108,9 +108,10 @@ func Test3DMultiCanvasSameFrame(t *testing.T) {
 	sc := &scene.Scene{
 		Width: 128, Height: 128, Scale: 1,
 		Canvases: []*scene.Image{cLeft, cRight},
+		Images:   []*scene.Image{cLeft, cRight},
 		Ops: []scene.Op{
-			{Kind: scene.OpImage, Rect: rect, Image: cLeft, Src: rect, Opacity: 1},
-			{Kind: scene.OpImage, Rect: rect, Image: cRight, Src: rect, Opacity: 1},
+			{Kind: scene.OpImage, Rect: rect, ImageIdx: 1, Src: rect, Opacity: 1},
+			{Kind: scene.OpImage, Rect: rect, ImageIdx: 2, Src: rect, Opacity: 1},
 		},
 	}
 

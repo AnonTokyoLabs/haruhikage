@@ -132,7 +132,7 @@ func acquireDevice(software bool) (*device, error) {
 	if !software && !hasGPU() {
 		return nil, ErrNoGPU
 	}
-	d, err := newDevice(software)
+	d, err := makeDevice(software)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +166,17 @@ func (d *device) keep() {
 	}
 	devices.kept = d // the reference stays, dropped by the next acquire
 	devices.Unlock()
+}
+
+// DropKept gives back the kept shared device so it is released when idle.
+func DropKept() {
+	devices.Lock()
+	d := devices.kept
+	devices.kept = nil
+	devices.Unlock()
+	if d != nil {
+		d.release()
+	}
 }
 
 // release lets go of the device, freeing it with its last renderer.
@@ -232,6 +243,9 @@ type candidate struct {
 	core13     bool
 	dmabufExts []string
 }
+
+// makeDevice makes a shared device for acquireDevice; tests replace it.
+var makeDevice = newDevice
 
 func newDevice(software bool) (*device, error) {
 	if err := load(); err != nil {

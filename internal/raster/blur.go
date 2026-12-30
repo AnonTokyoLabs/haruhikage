@@ -37,13 +37,17 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 	var used map[blurKey]bool
 	for i := range s.Ops {
 		op := &s.Ops[i]
-		if op.Kind != scene.OpImage || !(op.Blur > 0) || op.Image == nil || op.Image.W == 0 || op.Image.H == 0 {
+		if op.Kind != scene.OpImage || !(op.Blur > 0) || op.ImageIdx <= 0 {
 			continue
 		}
-		if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 {
+		img := s.ImageOf(op)
+		if img == nil || img.W == 0 || img.H == 0 {
+			continue
+		}
+		if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 {
 			continue // drawn unblurred, as the GPU renderers sample its planes
 		}
-		key := blurKey{img: op.Image, version: op.Image.Version(), pixVersion: op.Image.PixVersion, src: op.Src, blur: op.Blur}
+		key := blurKey{img: img, version: img.Version(), pixVersion: img.PixVersion, src: op.Src, blur: op.Blur}
 		if used == nil {
 			used = map[blurKey]bool{}
 		}
@@ -51,19 +55,21 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 		if !bounds[i].Overlaps(area) {
 			continue
 		}
+		bimg := d.blurCache[key]
+		if bimg == nil {
+			bimg = blurImage(img, op.Src, op.Blur)
+			if bimg == nil {
+				continue // sample the original image
+			}
+			if d.blurCache == nil {
+				d.blurCache = map[blurKey]*blurredImage{}
+			}
+			if bimg.img.W > 0 {
+				d.blurCache[key] = bimg
+			}
+		}
 		if out == nil {
 			out = make([]*blurredImage, len(s.Ops))
-		}
-		if bimg, ok := d.blurCache[key]; ok {
-			out[i] = bimg
-			continue
-		}
-		bimg := blurImage(op.Image, op.Src, op.Blur)
-		if d.blurCache == nil {
-			d.blurCache = map[blurKey]*blurredImage{}
-		}
-		if bimg.img.W > 0 {
-			d.blurCache[key] = bimg
 		}
 		out[i] = bimg
 	}
@@ -79,14 +85,28 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 // standard deviation of a Gaussian in its pixels, transparent beyond src:
 // averaged over squares, then blurred along rows and along columns, each
 // step kept in 8 bits a channel, as a texture holds it, and as the GPU
-// renderers' passes "down" and "blur" compute it.
+// renderers' passes "down" and "blur" compute it. It returns nil if the
+// original image can be sampled as is.
 func blurImage(img *scene.Image, src scene.Rect, blur float32) *blurredImage {
 	b := scene.ImageBlur(scene.ImageArea(src, img.W, img.H), blur)
 	w, h := b.Size()
-	out := &blurredImage{img: &scene.Image{W: w, H: h}, src: b.ImageSrc(src)}
 	pix := img.Pixels()
 	if w <= 0 || h <= 0 || len(pix) < 4*img.W*img.H {
-		out.img.W, out.img.H = 0, 0
+		return &blurredImage{img: &scene.Image{}, src: b.ImageSrc(src)}
+	}
+	// At the end of an animation a positive blur can have just its
+	// center tap. Keep a crop's local coordinates: sampling at the
+	// original offset instead can round a channel differently.
+	if b.Down == 1 && b.Radius == 0 && img.Surface == nil && w == img.W && h == img.H {
+		return nil
+	}
+	out := &blurredImage{img: &scene.Image{W: w, H: h}, src: b.ImageSrc(src)}
+	if b.Down == 1 && b.Radius == 0 {
+		out.img.Pix = make([]byte, 4*w*h)
+		for y := range h {
+			i := 4 * ((b.Area.Min.Y+y)*img.W + b.Area.Min.X)
+			copy(out.img.Pix[4*y*w:], pix[i:i+4*w])
+		}
 		return out
 	}
 	tex := make([]float32, 4*w*h)

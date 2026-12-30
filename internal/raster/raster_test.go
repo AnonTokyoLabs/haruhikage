@@ -160,19 +160,31 @@ func TestShadowShowsOutsideItsCast(t *testing.T) {
 		shadow, cast scene.Rect
 		radius, blur float32
 		clip         bool
+		continuous   bool
 	}{
-		{scene.Rect{X: 40, Y: 46, W: 120, H: 80}, scene.Rect{X: 40, Y: 40, W: 120, H: 80}, 12, 16, false},
-		{scene.Rect{X: 63.5, Y: 70.25, W: 50, H: 40}, scene.Rect{X: 60.5, Y: 60.25, W: 56, H: 46}, 20, 9, true},
-		{scene.Rect{X: 30, Y: 30, W: 200, H: 20}, scene.Rect{X: 100, Y: 20, W: 40, H: 80}, 0, 30, false},
-		{scene.Rect{X: 52, Y: 54, W: 60, H: 30}, scene.Rect{X: 50, Y: 50, W: 60, H: 30}, 8, 0, true},
+		{scene.Rect{X: 40, Y: 46, W: 120, H: 80}, scene.Rect{X: 40, Y: 40, W: 120, H: 80}, 12, 16, false, false},
+		{scene.Rect{X: 63.5, Y: 70.25, W: 50, H: 40}, scene.Rect{X: 60.5, Y: 60.25, W: 56, H: 46}, 20, 9, true, false},
+		{scene.Rect{X: 30, Y: 30, W: 200, H: 20}, scene.Rect{X: 100, Y: 20, W: 40, H: 80}, 0, 30, false, false},
+		{scene.Rect{X: 52, Y: 54, W: 60, H: 30}, scene.Rect{X: 50, Y: 50, W: 60, H: 30}, 8, 0, true, false},
+		// Horizontal offsets and spread where the shadow's middle span starts
+		// left of the caster (ml < kl < mh), exposing pixels inside [kl, kh)
+		// outside the caster's rounded or fractional edges.
+		{scene.Rect{X: 24, Y: 40, W: 120, H: 80}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, false, false},
+		{scene.Rect{X: 96, Y: 40, W: 120, H: 80}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, false, false},
+		{scene.Rect{X: 24, Y: 24, W: 192, H: 112}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, false, false},
+		{scene.Rect{X: 24, Y: 40, W: 120, H: 80}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, false, true},
+		{scene.Rect{X: 24, Y: 24, W: 192, H: 112}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, false, true},
+		{scene.Rect{X: 24, Y: 40, W: 120, H: 80}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 4, true, false},
+		{scene.Rect{X: 24, Y: 40, W: 120, H: 80}, scene.Rect{X: 60, Y: 40, W: 120, H: 80}, 12, 0, false, false},
+		{scene.Rect{X: 24, Y: 36, W: 120, H: 80}, scene.Rect{X: 60.5, Y: 40.5, W: 120, H: 80}, 0, 4, false, false},
 	} {
 		render := func(cast scene.Rect) *Image {
 			s := &scene.Scene{Width: 240, Height: 160, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}}
 			if c.clip {
 				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 20, Y: 20, W: 110.5, H: 100}, Radii: r4(10)})
 			}
-			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpShadow, Rect: c.shadow, Radii: r4(c.radius), Color: scene.Color{A: 255},
-				Blur: c.blur, Cast: cast, CastRadii: r4(c.radius)})
+			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpShadow, Rect: c.shadow, Radii: r4(c.radius), Continuous: c.continuous,
+				Color: scene.Color{A: 255}, Blur: c.blur, Cast: cast, CastRadii: r4(c.radius)})
 			if c.clip {
 				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
 			}
@@ -181,7 +193,7 @@ func TestShadowShowsOutsideItsCast(t *testing.T) {
 			return m
 		}
 		plain, cut := render(scene.Rect{}), render(c.cast)
-		cast := newShape(c.cast, scene.FitRadii(c.cast, r4(c.radius)))
+		cast := newShape(c.cast, scene.Corners(c.cast, r4(c.radius), c.continuous))
 		worst := 0.0
 		for y := range 160 {
 			for x := range 240 {
@@ -193,6 +205,75 @@ func TestShadowShowsOutsideItsCast(t *testing.T) {
 		if worst > 2 {
 			t.Errorf("%+v: off by %.1f of 255", c, worst)
 		}
+	}
+}
+
+func TestShadowOutsideRoundedCasterCorner(t *testing.T) {
+	r4 := func(r float32) [4]float32 { return [4]float32{r, r, r, r} }
+	cast := scene.Rect{X: 60, Y: 40, W: 120, H: 80}
+	leftRect := scene.Rect{X: 24, Y: 40, W: 120, H: 80}
+	rightRect := scene.Rect{X: 96, Y: 40, W: 120, H: 80}
+
+	makeScene := func(shadow, c scene.Rect, bgPatch scene.Color) *scene.Scene {
+		s := &scene.Scene{Width: 240, Height: 160, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255}}
+		if bgPatch.A > 0 {
+			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 42, Y: 36, W: 36, H: 20}, Color: bgPatch})
+		}
+		s.Ops = append(s.Ops, scene.Op{
+			Kind: scene.OpShadow, Rect: shadow, Radii: r4(12),
+			Color: scene.Color{A: 255}, Blur: 4, Cast: c, CastRadii: r4(12),
+		})
+		return s
+	}
+
+	plain, left, right := NewImage(240, 160), NewImage(240, 160), NewImage(240, 160)
+	Render(plain, makeScene(leftRect, scene.Rect{}, scene.Color{}))
+	Render(left, makeScene(leftRect, cast, scene.Color{}))
+	Render(right, makeScene(rightRect, cast, scene.Color{}))
+
+	closeByte := func(a, b byte) bool {
+		d := int(a) - int(b)
+		return d >= -2 && d <= 2
+	}
+
+	// (60, 40) lies outside the top-left rounded corner of cast (radius 12)
+	// and well inside the left-shifted shadow's middle span (ml < kl < mh).
+	wantCorner := pixel(plain, 60, 40)
+	gotCorner := pixel(left, 60, 40)
+	if !closeByte(gotCorner[0], wantCorner[0]) || gotCorner[0] > 200 {
+		t.Errorf("corner (60, 40): got %v, want near %v (shadow visible outside rounded caster)", gotCorner, wantCorner)
+	}
+
+	// Left- and right-shifted shadows must mirror each other across x = 120.
+mirror:
+	for y := range 160 {
+		for x := range 240 {
+			lp, rp := pixel(left, x, y), pixel(right, 239-x, y)
+			if !closeByte(lp[0], rp[0]) {
+				t.Errorf("horizontal mirror mismatch at (%d, %d): left %v, right %v", x, y, lp, rp)
+				break mirror
+			}
+		}
+	}
+
+	// Partial-region redraw through Renderer.Render must match a full-frame
+	// render and preserve the corner shadow pixels.
+	var r Renderer
+	defer r.Release()
+	s1 := makeScene(leftRect, cast, scene.Color{R: 255, G: 255, B: 255, A: 255})
+	r.Render(s1)
+	s2 := makeScene(leftRect, cast, scene.Color{R: 255, G: 255, B: 254, A: 255})
+	damage := r.Render(s2)
+	if len(damage) == 0 || area(damage)*2 >= s2.Width*s2.Height {
+		t.Fatalf("expected partial damage redraw, got %v", damage)
+	}
+	full := NewImage(240, 160)
+	Render(full, s2)
+	if !bytes.Equal(r.Image.Pix, full.Pix) {
+		t.Errorf("partial redraw %v differs from full-frame render", damage)
+	}
+	if p := pixel(&r.Image, 60, 40); !closeByte(p[0], wantCorner[0]) || p[0] > 200 {
+		t.Errorf("partial redraw corner (60, 40): got %v, want near %v", p, wantCorner)
 	}
 }
 

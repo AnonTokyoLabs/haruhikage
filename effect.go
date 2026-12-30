@@ -65,7 +65,7 @@ func (p *Painter) EffectColor(c Color) (srgb, wide [4]float32) {
 func (p *Painter) EffectBackdrop(r geom.Rect, blur float32, inset geom.Point) EffectBackdrop {
 	rect := p.snap(r)
 	m := p.xf
-	bk := scene.BackdropOf(m.Bounds(rect), blur, p.s.Width, p.s.Height)
+	bk := p.s.BackdropOf(m.Bounds(rect), blur, p.s.Width, p.s.Height)
 	w, h := bk.Size()
 	cx, cy := rect.X+inset.X, rect.Y+inset.Y
 	a, b, c, d, x, y := float32(1), float32(0), float32(0), float32(1), float32(0), float32(0)
@@ -324,11 +324,11 @@ func (p *Painter) paintOffscreenLayerAt(box geom.Rect, fx LayerEffect, blur, ext
 		return slot
 	}
 	p.add(scene.Op{
-		Kind:  scene.OpImage,
-		Rect:  scene.Rect{X: x0, Y: y0, W: float32(w), H: float32(h)},
-		Image: slot.img,
-		Src:   scene.Rect{W: float32(w), H: float32(h)},
-		Blur:  blur * s,
+		Kind:     scene.OpImage,
+		Rect:     scene.Rect{X: x0, Y: y0, W: float32(w), H: float32(h)},
+		ImageIdx: p.s.AddImage(slot.img),
+		Src:      scene.Rect{W: float32(w), H: float32(h)},
+		Blur:     blur * s,
 	})
 	return slot
 }
@@ -372,10 +372,11 @@ func sceneOverlapping(s *scene.Scene, ops []scene.Op, clip scene.Rect) (over, fl
 			b = op.Transform.Bounds(b)
 		case scene.OpGlyphs:
 			if op.Start >= 0 && op.End <= int32(len(s.Glyphs)) {
-				for _, g := range s.Glyphs[op.Start:op.End] {
+				for i := op.Start; i < op.End; i++ {
+					g := &s.Glyphs[i]
 					r := scene.Rect{X: g.X, Y: g.Y, W: max(g.W, float32(g.UW)), H: max(g.H, float32(g.VH))}
-					if g.Transform.Set {
-						r = g.Transform.Bounds(r)
+					if gm := s.GlyphTransform(g); gm.Set {
+						r = gm.Bounds(r)
 					}
 					r = op.Transform.Bounds(r)
 					if b.Empty() {

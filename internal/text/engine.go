@@ -170,10 +170,21 @@ type Font struct {
 	// Ascent, Descent and LineGap are the font's vertical metrics in
 	// DIPs.
 	Ascent, Descent, LineGap float32
+	// CapHeight and XHeight are how high a flat capital letter (H) and a
+	// lowercase x reach above the baseline, in DIPs, as the font gives
+	// them; 0 when the engine doesn't know (System.Heights estimates
+	// them then).
+	CapHeight, XHeight float32
+	// ideoTop and ideoBottom are the top and the bottom of the font's
+	// ideographic em box above the baseline, once ideoKnown
+	// (ideographicBox).
+	ideoTop, ideoBottom float32
+	ideoKnown           bool
 
 	native uintptr // the engine's font
 	// data is what an engine keeps of the font in Go, which lives as long
-	// as the Font: the canvas engine's CSS font and its glyphs' texts.
+	// as the Font: the canvas engine's CSS font and its glyphs' texts,
+	// DirectWrite's whole-pixels-per-em flag and cell glyph shifts.
 	data any
 	// shaded fonts' glyphs differ by the shade of the text; thin ones are
 	// too thin for antialiasing (GlyphImage.Thin). The engine draws the
@@ -181,8 +192,6 @@ type Font struct {
 	// their glyphs in color (emoji), for the engines that ask (Core Text
 	// and DirectWrite).
 	shaded, thin, thickens, color bool
-	// DirectWrite reads the integer ppem flag on first use in scaled text.
-	integerPPEM, checkedPPEM bool
 	// The tops of the font's underline and strikethrough, in DIPs above
 	// the baseline, and their thickness, for engines that decorate with
 	// them (DirectWrite and Pango).

@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"fmt"
 	"runtime"
+	"syscall"
 	"testing"
+	"unsafe"
 
+	"github.com/AnonTokyoLabs/haruhikage/internal/gpu"
 	"github.com/AnonTokyoLabs/haruhikage/internal/gpu/gputest"
 	"github.com/AnonTokyoLabs/haruhikage/internal/scene"
 )
@@ -145,4 +148,130 @@ func differing(a, b []byte) (n int) {
 		}
 	}
 	return n
+}
+
+// TestPresentCallAlwaysUsesPresent1 verifies that presentCall always invokes
+// IDXGISwapChain1::Present1 (vtable slot 22), passing a non-nil empty
+// DXGI_PRESENT_PARAMETERS for whole frames instead of alternating with
+// IDXGISwapChain::Present (slot 8). Alternating Present and Present1 on the
+// same IDXGISwapChain1 triggers mode-switching flicker in DXGI overlay hooks
+// such as GamePP and RTSS (#4879).
+func TestPresentCallAlwaysUsesPresent1(t *testing.T) {
+	const scPresent = 8 // legacy IDXGISwapChain::Present, must not be called
+
+	type p1Call struct {
+		sync, flags uintptr
+		paramsPtr   uintptr
+		params      presentParameters
+	}
+	var legacyCalls int
+	var p1Calls []p1Call
+
+	var vtbl [scPresent1 + 1]uintptr
+	vtbl[scPresent] = syscall.NewCallback(func(this, sync, flags uintptr) uintptr {
+		legacyCalls++
+		return 0
+	})
+	vtbl[scPresent1] = syscall.NewCallback(func(this, sync, flags, paramsPtr uintptr) uintptr {
+		c := p1Call{sync: sync, flags: flags, paramsPtr: paramsPtr}
+		if paramsPtr != 0 {
+			c.params = *(*presentParameters)(ptr(paramsPtr))
+		}
+		p1Calls = append(p1Calls, c)
+		return 0
+	})
+	vtblPtr := &vtbl[0]
+	var pinner runtime.Pinner
+	pinner.Pin(&vtbl[0])
+	pinner.Pin(&vtblPtr)
+	defer pinner.Unpin()
+	fakeSC := uintptr(unsafe.Pointer(&vtblPtr))
+
+	rect := gpu.Scissor{Left: 10, Top: 20, Right: 30, Bottom: 40}
+	partial := presentParameters{DirtyRectsCount: 1, DirtyRects: &rect}
+
+	if hr := presentCall(fakeSC, 1, 0, nil); hr != 0 {
+		t.Fatalf("whole-frame presentCall returned %#x", hr)
+	}
+	if hr := presentCall(fakeSC, 0, presentTearing, nil); hr != 0 {
+		t.Fatalf("tearing whole-frame presentCall returned %#x", hr)
+	}
+	if hr := presentCall(fakeSC, 1, 0, &partial); hr != 0 {
+		t.Fatalf("partial-frame presentCall returned %#x", hr)
+	}
+
+	if legacyCalls != 0 {
+		t.Fatalf("IDXGISwapChain::Present called %d times, want 0", legacyCalls)
+	}
+	if len(p1Calls) != 3 {
+		t.Fatalf("IDXGISwapChain1::Present1 called %d times, want 3", len(p1Calls))
+	}
+	for i, want := range []struct {
+		sync, flags uintptr
+		params      presentParameters
+	}{
+		{1, 0, presentParameters{}},
+		{0, presentTearing, presentParameters{}},
+		{1, 0, partial},
+	} {
+		got := p1Calls[i]
+		if got.paramsPtr == 0 {
+			t.Fatalf("call %d: Present1 received nil pPresentParameters", i)
+		}
+		if got.sync != want.sync || got.flags != want.flags || got.params != want.params {
+			t.Fatalf("call %d: got (sync=%d, flags=%#x, params=%+v), want (sync=%d, flags=%#x, params=%+v)",
+				i, got.sync, got.flags, got.params, want.sync, want.flags, want.params)
+		}
+	}
+}
+
+// TestPartialDisabledAtRuntime checks that setting MYGO_PARTIAL=0 after
+// package init (for example via os.Setenv in main before App.Run) disables
+// partial redraws on new renderers without poisoning renderers created after
+// it is unset.
+func TestPartialDisabledAtRuntime(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	m := gputest.NewChanging(1)
+	s := m.Scene()
+
+	t.Setenv("MYGO_PARTIAL", "0")
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	if r.ctx1 != 0 {
+		r.Release()
+		t.Fatal("MYGO_PARTIAL=0 at runtime left r.ctx1 non-zero")
+	}
+	for step := range 5 {
+		if step > 0 {
+			m.Change(s)
+		}
+		drawn, err := r.drawFrame(s)
+		if err != nil {
+			r.Release()
+			t.Fatal(err)
+		}
+		if !drawn || r.redrew != redrewWhole {
+			r.Release()
+			t.Fatalf("step %d: drawn=%v redrew=%v, want drawn=true redrewWhole", step, drawn, r.redrew)
+		}
+		r.held = true // simulate present
+	}
+	hasCtx1 := r.dev.ctx1 != 0
+	r.Release()
+
+	if !noPartial && hasCtx1 {
+		t.Setenv("MYGO_PARTIAL", "")
+		r2, err := New(hiddenWindow(t, s.Width, s.Height))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r2.Release()
+		if r2.ctx1 == 0 {
+			t.Fatal("unsetting MYGO_PARTIAL left r2.ctx1 zero")
+		}
+	}
 }

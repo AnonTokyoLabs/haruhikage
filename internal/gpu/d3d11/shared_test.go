@@ -286,6 +286,47 @@ func TestPrepareMakesTheDevice(t *testing.T) {
 	}
 }
 
+// TestDropPrepared checks that DropPrepared gives back the device Prepare
+// made and no renderer took, as a window hidden before any drew on it
+// does, so that it goes with none left: the driver keeps tens of
+// megabytes for a device as long as it lives (#4132), which a window
+// staying in the system tray asks for none of.
+func TestDropPrepared(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	done := make(chan struct{})
+	if Prepare(func() { close(done) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "the device Prepare makes", done)
+	devices.Lock()
+	d := devices.current
+	devices.Unlock()
+	if d == nil {
+		t.Skip("no Direct3D 11 device")
+	}
+	DropPrepared()
+	devices.Lock()
+	cur := devices.current
+	dev := d.device
+	devices.Unlock()
+	if cur != nil || dev != 0 {
+		t.Error("the device Prepare made and none took outlived the drop")
+	}
+	prepared.Lock()
+	held := prepared.held
+	prepared.Unlock()
+	if held != nil {
+		t.Error("the device is still held for a renderer to take")
+	}
+}
+
 // TestRendererWaitsForPrepare checks that a renderer made while Prepare
 // is making the device, as the first of a window shown through
 // DirectComposition is, waits for that device and takes it, rather than

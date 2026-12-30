@@ -179,13 +179,13 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 	o := offscreen(t)
 	s := gputest.VideoScene()
 	for range 2 {
-		for _, op := range s.Ops {
-			op.Image.Changed()
+		for i := range s.Ops {
+			s.ImageOf(&s.Ops[i]).Changed()
 		}
 		gputest.Compare(t, "vulkan-video", render(t, o, s), s.Width*4, s)
 	}
-	for _, op := range s.Ops {
-		if tex := o.r.images[op.Image.ID()]; tex == nil || tex.chroma == nil {
+	for i := range s.Ops {
+		if tex := o.r.images[s.ImageOf(&s.Ops[i]).ID()]; tex == nil || tex.chroma == nil {
 			t.Fatal("a frame of video drew from RGBA, not its planes")
 		}
 	}

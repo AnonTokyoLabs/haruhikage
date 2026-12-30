@@ -66,6 +66,11 @@ func (p *Painter) FillGradient(r geom.Rect, g Gradient, radius float32) {
 	p.fillGradient(r, g, p.radii(radius))
 }
 
+// FillRadialGradientRadii paints r with radial gradient g and individual corner radii.
+func (p *Painter) FillRadialGradientRadii(r geom.Rect, g RadialGradient, radii [4]float32) {
+	p.fillGradient(r, g, p.pixelRadii(radii))
+}
+
 // FillGradientRadii paints r with gradient g, individual corner radii, optional
 // background, and optional per-side borders in a single op.
 func (p *Painter) FillGradientRadii(r geom.Rect, radii [4]float32, bg Color, g Gradient, borders [4]float32, bc Color, dashed bool) {

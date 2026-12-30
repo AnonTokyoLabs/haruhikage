@@ -60,7 +60,7 @@ func TestGPUClipMaskMatchesCPU(t *testing.T) {
 		{
 			name: "transformed-image-mask",
 			ops: []scene.Op{
-				{Kind: scene.OpPushClip, Rect: scene.Rect{X: 32, Y: 32, W: 64, H: 64}, Image: maskImg, Src: scene.Rect{W: 64, H: 64}, Transform: scene.Translation(64, 64).Mul(scene.Rotation(28)).Mul(scene.Scaling(1.3, 0.9)).Mul(scene.Translation(-64, -64))},
+				{Kind: scene.OpPushClip, Rect: scene.Rect{X: 32, Y: 32, W: 64, H: 64}, ImageIdx: 1, Src: scene.Rect{W: 64, H: 64}, Transform: scene.Translation(64, 64).Mul(scene.Rotation(28)).Mul(scene.Scaling(1.3, 0.9)).Mul(scene.Translation(-64, -64))},
 				{Kind: scene.OpFill, Rect: scene.Rect{W: 128, H: 128}, Color: scene.Color{R: 250, G: 200, B: 50, A: 255}},
 				{Kind: scene.OpPopClip},
 			},
@@ -77,7 +77,7 @@ func TestGPUClipMaskMatchesCPU(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &scene.Scene{Width: 128, Height: 128, Clear: scene.Color{R: 15, G: 20, B: 30, A: 255}, Ops: tc.ops}
+			s := &scene.Scene{Width: 128, Height: 128, Clear: scene.Color{R: 15, G: 20, B: 30, A: 255}, Images: []*scene.Image{maskImg}, Ops: tc.ops}
 			gpuPix, stride, err := RenderOffscreen(s)
 			if err != nil {
 				t.Fatalf("RenderOffscreen: %v", err)

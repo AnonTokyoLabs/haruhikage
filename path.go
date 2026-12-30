@@ -479,7 +479,7 @@ func (p *Painter) pushPathClip(f *flatPath) {
 	img := p.rt.clipMask(f, ox, oy, w, h)
 	r := scene.Rect{X: ox, Y: oy, W: float32(w), H: float32(h)}
 	p.clip = p.clip.Intersect(geom.Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
-	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}})
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, ImageIdx: p.s.AddImage(img), Src: scene.Rect{W: float32(w), H: float32(h)}})
 }
 
 type pathClip struct {

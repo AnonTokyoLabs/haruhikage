@@ -152,9 +152,10 @@ func Test3DAlternatingSupersampleAcrossFrames(t *testing.T) {
 			Width:    w,
 			Height:   h,
 			Canvases: []*scene.Image{cPlain, cSS},
+			Images:   []*scene.Image{cPlain, cSS},
 			Ops: []scene.Op{
-				{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, Image: cPlain},
-				{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, Image: cSS},
+				{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, ImageIdx: 1},
+				{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, ImageIdx: 2},
 			},
 		}
 		if err := r.draw(sc); err != nil {

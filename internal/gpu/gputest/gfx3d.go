@@ -128,9 +128,10 @@ func wrapCanvas3D(cv *scene.Image) *scene.Scene {
 	return &scene.Scene{
 		Width: cv.W, Height: cv.H, Scale: 1,
 		Canvases: []*scene.Image{cv},
+		Images:   []*scene.Image{cv},
 		Ops: []scene.Op{{
 			Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h},
-			Image: cv, Src: scene.Rect{W: w, H: h}, Opacity: 1,
+			ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Opacity: 1,
 		}},
 	}
 }
@@ -358,9 +359,10 @@ func test3D2DStateIsolation(t *testing.T, b Backend3D) {
 		Width: w, Height: h, Scale: 1,
 		Clear:    scene.Color{R: 29, G: 78, B: 216, A: 255},
 		Canvases: []*scene.Image{cv3d},
+		Images:   []*scene.Image{cv3d},
 		Ops: []scene.Op{
 			{Kind: scene.OpFill, Rect: scene.Rect{W: w, H: h}, Color: scene.Color{R: 29, G: 78, B: 216, A: 255}, Opacity: 1},
-			{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Image: cv3d, Src: scene.Rect{W: w, H: h}, Opacity: 1},
+			{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Opacity: 1},
 			{Kind: scene.OpFill, Rect: scene.Rect{X: 40, Y: 70, W: 80, H: 20}, Color: scene.Color{R: 250, G: 204, B: 21, A: 255}, Opacity: 1},
 		},
 	}

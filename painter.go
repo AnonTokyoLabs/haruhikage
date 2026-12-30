@@ -571,10 +571,10 @@ func (p *Painter) MaskImage(b *Bitmap, r geom.Rect, fn func()) {
 		return
 	}
 	p.add(scene.Op{
-		Kind:  scene.OpPushClip,
-		Rect:  p.snap(r),
-		Image: b.img,
-		Src:   scene.Rect{W: float32(b.w), H: float32(b.h)},
+		Kind:     scene.OpPushClip,
+		Rect:     p.snap(r),
+		ImageIdx: p.s.AddImage(b.img),
+		Src:      scene.Rect{W: float32(b.w), H: float32(b.h)},
 	})
 	defer p.popClip()
 	fn()
@@ -603,7 +603,7 @@ func (p *Painter) ImageRounded(src ImageSource, box geom.Rect, fit Fit, radii [4
 		dst := fitIn(box, iw, ih, fit)
 		img, pixelated := s.img, s.pixelated
 		if d := p.snap(dst); d.W > 0 && d.H > 0 {
-			shrink := min(iw/d.W, ih/d.H)
+			shrink := p.shrink(iw, ih, dst)
 			if shrink > 1 {
 				pixelated = false
 			}
@@ -635,6 +635,13 @@ func (p *Painter) ImageRounded(src ImageSource, box geom.Rect, fit Fit, radii [4
 	}
 }
 
+// shrink returns how many times smaller than its w×h pixels a picture shows
+// at dst: by dst's size alone, whose snapped one is a pixel more or less as
+// it moves, without what float32's rounding leaves 4 times short of 4.
+func (p *Painter) shrink(w, h float32, dst geom.Rect) float32 {
+	return round(min(w/(dst.W*p.scale), h/(dst.H*p.scale))*1024) / 1024
+}
+
 func (p *Painter) image(img *scene.Image, box, dst geom.Rect, iw, ih float32, pixelated bool) {
 	d := p.snap(dst)
 	b := p.snap(box)
@@ -646,7 +653,7 @@ func (p *Painter) image(img *scene.Image, box, dst geom.Rect, iw, ih float32, pi
 	}
 	sx, sy := iw/d.W, ih/d.H
 	src := scene.Rect{X: (shown.X - d.X) * sx, Y: (shown.Y - d.Y) * sy, W: shown.W * sx, H: shown.H * sy}
-	op := scene.Op{Kind: scene.OpImage, Rect: shown, Image: img, Src: src, Pixelated: pixelated, Grayscale: p.imageGray}
+	op := scene.Op{Kind: scene.OpImage, Rect: shown, ImageIdx: p.s.AddImage(img), Src: src, Pixelated: pixelated, Grayscale: p.imageGray}
 	if p.imageRadii != [4]float32{} {
 		op.Radii, op.Continuous = p.pixelRadii(p.imageRadii), continuousCorners
 	}
@@ -713,7 +720,7 @@ func (p *Painter) ImageRegion(b *Bitmap, src, dst geom.Rect, opts ...ImageOption
 	}
 	img, pixelated := b.img, b.pixelated
 	sr := scene.Rect{X: src.X, Y: src.Y, W: src.W, H: src.H}
-	if shrink := min(src.W/d.W, src.H/d.H); shrink > 1 {
+	if shrink := p.shrink(src.W, src.H, dst); shrink > 1 {
 		pixelated = false
 		if shrink >= 2 {
 			img = b.smaller(shrink)
@@ -734,7 +741,7 @@ func (p *Painter) ImageRegion(b *Bitmap, src, dst geom.Rect, opts ...ImageOption
 			tint = sceneColor(o.Tint)
 		}
 	}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: d, Image: img, Src: sr, Color: tint, Pixelated: pixelated})
+	p.add(scene.Op{Kind: scene.OpImage, Rect: d, ImageIdx: p.s.AddImage(img), Src: sr, Color: tint, Pixelated: pixelated})
 }
 
 func (p *Painter) outOfView(d scene.Rect) bool {

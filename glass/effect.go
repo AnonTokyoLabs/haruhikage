@@ -1,3 +1,5 @@
+//go:generate go run ./internal/gen
+
 package glass
 
 import (

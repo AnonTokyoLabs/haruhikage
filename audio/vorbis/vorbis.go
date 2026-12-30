@@ -8,11 +8,12 @@ import (
 	"io"
 
 	"github.com/AnonTokyoLabs/haruhikage/audio"
+	"github.com/AnonTokyoLabs/haruhikage/audio/internal/ogg"
 	"github.com/jfreymuth/oggvorbis"
 )
 
 func init() {
-	audio.RegisterFormat("vorbis", "OggS", func(r io.ReadSeeker) (audio.Decoder, error) { return NewDecoder(r) })
+	ogg.Register("vorbis", "\x01vorbis", NewDecoder)
 }
 
 // NewDecoder returns a decoder of the Ogg Vorbis file r.

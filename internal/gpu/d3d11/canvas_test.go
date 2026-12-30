@@ -145,7 +145,8 @@ func TestFramesSetSweep(t *testing.T) {
 			Width:    64,
 			Height:   64,
 			Canvases: []*scene.Image{c},
-			Ops:      []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, Image: img, Src: scene.Rect{W: 4, H: 4}}},
+			Images:   []*scene.Image{img},
+			Ops:      []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, ImageIdx: 1, Src: scene.Rect{W: 4, H: 4}}},
 		}
 		if err := f.Draw(s); err != nil {
 			t.Fatal(err)
